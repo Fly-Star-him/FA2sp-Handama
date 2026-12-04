@@ -1,4 +1,5 @@
 #include "Body.h"
+#include "../../Extra/BridgeExt.h"
 
 #include <Helpers/Macro.h>
 #include <CPalette.h>
@@ -334,8 +335,8 @@ LPDIRECTDRAWSURFACE7 CTileSetBrowserViewExt::RenderTile(int iTileIndex)
                 int randomIndex = STDHelpers::RandomSelectInt(-1, tiledata.AltTypeCount);
                 if (tiledata.AltTypeCount > 0 && randomIndex > -1)
                 {
-                    bool isBridge = (tiledata.TileSet == CMapDataExt::BridgeSet
-                        || tiledata.TileSet == CMapDataExt::WoodBridgeSet);
+                    bool isBridge = (tiledata.TileSet == CMapDataExt::BridgeSet || tiledata.TileSet == CMapDataExt::WoodBridgeSet
+                        || BridgeExt::IsBridgeSet(tiledata.TileSet) || BridgeExt::IsWoodBridgeSet(tiledata.TileSet));
                     auto& altType = tiledata.AltTypes[randomIndex];
                     if (!isBridge && tile.SubTileIndex < altType.TileBlockCount)
                     {

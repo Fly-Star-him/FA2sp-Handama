@@ -1,5 +1,7 @@
 #include "RendererTypes.h"
 
+#include "../../Extra/BridgeExt.h"
+
 using namespace Renderer;
 
 const char* SmudgeType::IniSection = "SmudgeTypes";
@@ -477,7 +479,9 @@ bool Renderer::OverlayType::IsBridge() const
         OverlayIndex == 0x3B || OverlayIndex == 0x3C ||
         OverlayIndex == 0xED || OverlayIndex == 0xEE ||
         (OverlayIndex >= 0x4A && OverlayIndex <= 0x65) ||
-        (OverlayIndex >= 0xCD && OverlayIndex <= 0xEC);
+        (OverlayIndex >= 0xCD && OverlayIndex <= 0xEC) ||
+        BridgeExt::IsBridgeOverlay(OverlayIndex) ||
+        BridgeExt::IsWoodBridgeOverlay(OverlayIndex);
 }
 
 bool Renderer::OverlayType::IsHighBridge() const

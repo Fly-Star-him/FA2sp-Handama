@@ -1,4 +1,5 @@
 #include "Body.h"
+#include "../../Extra/MixCipher.h"
 #include "../../FA2sp/Logger.h"
 #include <iostream>
 #include <cstring>
@@ -405,7 +406,8 @@ namespace MinInfo
         return crc32(bytes);
     }
 
-    static std::vector<MixEntry> GetMixInfo(const std::string& cPath) {
+    static std::vector<MixEntry> GetMixInfo(const std::string& cPath,
+        const std::shared_ptr<MixCipherHolder>& holder = nullptr) {
         VEHGuard guard(false);
         try {
             std::ifstream f(cPath, std::ios::binary);
@@ -413,6 +415,22 @@ namespace MinInfo
 
             uint32_t total = file_size(f);
             f.seekg(0, std::ios::beg);
+
+            if (MixCipher::ValidOf(holder)) {
+                const uint64_t headLen64 = MixCipher::DataStartOf(holder);
+                if (headLen64 == 0 || headLen64 > 12ull * 0xFFFFull + 4096ull) return {};
+                std::vector<uint8_t> head(static_cast<size_t>(headLen64));
+                f.read(reinterpret_cast<char*>(head.data()), static_cast<std::streamsize>(head.size()));
+                if (static_cast<size_t>(f.gcount()) != head.size()) return {};
+
+                MixCipher::DecryptMetaOf(holder, head.data(), head.size(), 0);
+
+                auto mix = unpack_mix_from_memory(head.data(), static_cast<uint32_t>(head.size()));
+                for (auto& e : mix->files) {
+                    e.offset += static_cast<uint32_t>(MixCipher::DataStartOf(holder));
+                }
+                return std::move(mix->files);
+            }
 
             auto mix = unpack_mix(f, total);
             for (auto& e : mix->files) {
@@ -425,7 +443,8 @@ namespace MinInfo
         }
     }
 
-    static std::vector<MixEntry> GetMixInfoFromRange(const std::string& cPath, uint32_t offset, uint32_t size) {
+    static std::vector<MixEntry> GetMixInfoFromRange(const std::string& cPath, uint32_t offset, uint32_t size,
+        const std::shared_ptr<MixCipherHolder>& holder = nullptr) {
         VEHGuard guard(false);
         try {
             if (size <= 0) return {};
@@ -436,6 +455,21 @@ namespace MinInfo
             f.seekg(0, std::ios::end);
             uint32_t file_end = static_cast<uint32_t>(f.tellg());
             if (offset > file_end || static_cast<uint64_t>(offset) + size > file_end) return {};
+
+            if (MixCipher::ValidOf(holder)) {
+                std::vector<uint8_t> buf(size);
+                f.seekg(static_cast<std::streampos>(offset));
+                f.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(size));
+                if (static_cast<size_t>(f.gcount()) != buf.size()) return {};
+
+                MixCipher::DecryptRegionOf(holder, buf.data(), size, offset);
+
+                auto mix = unpack_mix_from_memory(buf.data(), static_cast<uint32_t>(buf.size()));
+                for (auto& e : mix->files) {
+                    e.offset += offset + mix->offset;
+                }
+                return std::move(mix->files);
+            }
 
             LimitedIStream limited(f, static_cast<std::streampos>(offset), static_cast<std::streamsize>(size));
             auto mix = unpack_mix(limited, size); 
@@ -577,7 +611,12 @@ bool MixLoader::LoadTopMix(const std::string& path)
 
     setvbuf(fin, nullptr, _IONBF, 0);
 
-    auto entries = MinInfo::GetMixInfo(path);
+    _fseeki64(fin, 0, SEEK_END);
+    const long long fsz = _ftelli64(fin);
+    _fseeki64(fin, 0, SEEK_SET);
+
+    auto holder = MixCipher::OpenHolder(fin, path.c_str(), static_cast<uint64_t>(fsz));
+    auto entries = MinInfo::GetMixInfo(path, holder);
 
     MixFile mf;
     mf.path = path;
@@ -585,6 +624,7 @@ bool MixLoader::LoadTopMix(const std::string& path)
     mf.entries = std::move(entries);
     mf.isNested = false;
     mf.baseOffset = 0;
+    mf.cipher = holder;
 
     for (uint32_t i = 0; i < mf.entries.size(); ++i) {
         const auto& e = mf.entries[i];
@@ -605,10 +645,11 @@ bool MixLoader::LoadNestedMix(MixFile& parent, const MixEntry& entry)
 
     setvbuf(mf.fp, nullptr, _IONBF, 0);
 
-    auto entries = MinInfo::GetMixInfoFromRange(parent.path, entry.offset, entry.size);
+    auto entries = MinInfo::GetMixInfoFromRange(parent.path, entry.offset, entry.size, parent.cipher);
     mf.entries = std::move(entries);
     mf.isNested = true;
     mf.baseOffset = entry.offset;
+    mf.cipher = parent.cipher;
 
     for (uint32_t i = 0; i < mf.entries.size(); ++i) {
         const auto& e = mf.entries[i];
@@ -718,6 +759,7 @@ std::unique_ptr<uint8_t[]> MixLoader::LoadFile(const std::string& fileName, size
                 if (got != (size_t)e.size) {
                     return nullptr;
                 }
+                MixCipher::DecryptEntryOf(mf.cipher, e.offset, buf.get(), got);
                 if (outSize) *outSize = (size_t)e.size;
 
 #ifndef NDEBUG
@@ -746,6 +788,7 @@ std::unique_ptr<uint8_t[]> MixLoader::LoadFile(const std::string& fileName, size
         if (got != (size_t)e.size) {
             return nullptr;
         }
+        MixCipher::DecryptEntryOf(mf.cipher, e.offset, buf.get(), got);
         if (outSize) *outSize = (size_t)e.size;
 #ifndef NDEBUG
         Logger::Raw("Loaded from ExtMixLoader, file_path = [%s], data_offset = [%d]. ", mf.path, e.offset);

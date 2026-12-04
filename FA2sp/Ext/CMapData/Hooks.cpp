@@ -1,4 +1,5 @@
 #include "Body.h"
+#include "../../Extra/BridgeExt.h"
 #include "../../Miscs/Hooks.INI.h"
 
 #include <Helpers/Macro.h>
@@ -1081,7 +1082,7 @@ DEFINE_HOOK(4B4996, CMapData_UpdateMapFieldData_NoRndForBridge, 6)
 
 	int dwID = dwID6 >> 6;
 	if (dwID < CMapDataExt::TileDataCount)
-		if (CMapDataExt::TileData[dwID].TileSet == CMapDataExt::WoodBridgeSet)
+		if (CMapDataExt::TileData[dwID].TileSet == CMapDataExt::WoodBridgeSet || BridgeExt::IsWoodBridgeSet(CMapDataExt::TileData[dwID].TileSet))
 			return 0x4B4B7E;
 
 	return 0x4B499C;

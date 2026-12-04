@@ -1,5 +1,6 @@
 #include "Body.h"
 
+#include "../../Extra/BridgeExt.h"
 #include "../../Helpers/Translations.h"
 #include "../../Helpers/STDHelpers.h"
 #include "../../Helpers/FString.h"
@@ -2693,6 +2694,7 @@ void CViewObjectsExt::Redraw_Smudge()
 
 void CViewObjectsExt::Redraw_Overlay()
 {
+    BridgeExt::Load();
     HTREEITEM& hOverlay = ExtNodes[Root_Overlay];
     if (hOverlay == NULL)   return;
 
@@ -2733,6 +2735,26 @@ void CViewObjectsExt::Redraw_Overlay()
     InsertingOverlay = 205;
     InsertingOverlayData = 1;
     this->InsertTranslatedString("SmallConcreteBridgeObList", 60503, hTemp);
+
+    std::vector<int> addedBridgeOverlays;
+    DWORD extraBridgeItemId = 60504;
+    for (int extraIdx : BridgeExt::GetBridgeOverlays())
+    {
+        if (extraIdx == 24 || extraIdx == 74 || extraIdx == 237 || extraIdx == 205) continue;
+        if (std::find(addedBridgeOverlays.begin(), addedBridgeOverlays.end(), extraIdx) != addedBridgeOverlays.end()) continue;
+        addedBridgeOverlays.push_back(extraIdx);
+        BridgeExt::RegisterItem(extraBridgeItemId, extraIdx, 0);
+        this->InsertTranslatedString(BridgeExt::GetOverlayName(extraIdx), extraBridgeItemId++, hTemp);
+    }
+    for (int extraIdx : BridgeExt::GetWoodBridgeOverlays())
+    {
+        if (extraIdx == 24 || extraIdx == 74 || extraIdx == 237 || extraIdx == 205) continue;
+        if (std::find(addedBridgeOverlays.begin(), addedBridgeOverlays.end(), extraIdx) != addedBridgeOverlays.end()) continue;
+        addedBridgeOverlays.push_back(extraIdx);
+        BridgeExt::RegisterItem(extraBridgeItemId, extraIdx, 0);
+        this->InsertTranslatedString(BridgeExt::GetOverlayName(extraIdx), extraBridgeItemId++, hTemp);
+    }
+
     InsertingOverlay = -1;
 
     // Walls
@@ -4605,6 +4627,20 @@ void CViewObjectsExt::InitializeOnUpdateEngine()
 bool CViewObjectsExt::UpdateEngine(int nData)
 {
     InitializeOnUpdateEngine();
+   
+    int biOverlay = -1, biStyle = 0;
+    if (BridgeExt::LookupItem(static_cast<unsigned int>(nData), biOverlay, biStyle))
+    {
+        CIsoView::CurrentCommand->Command = 1;
+        CIsoView::CurrentCommand->Type = 6;
+        CIsoView::CurrentCommand->Param = 5;
+        CIsoView::CurrentCommand->Overlay = biStyle;
+        CIsoView::CurrentCommand->OverlayData = 0;
+        BridgeExt::SetPending(biOverlay);
+        return true;
+    }
+    BridgeExt::SetPending(-1);
+
     if (nData >= 0)
         CViewObjectsExt::NeedChangeTreeViewSelect = true;
 

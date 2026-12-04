@@ -1,4 +1,5 @@
 #include "MultiSelection.h"
+#include "../Extra/BridgeExt.h"
 #include "CopyPaste.h"
 #include <CFinalSunDlg.h>
 #include <CIsoView.h>
@@ -479,7 +480,7 @@ void CopyPaste::Paste(int X, int Y, int nBaseHeight, MyClipboardData* data, size
                 pCell->TileSubIndex = cell.TileSubIndex;
                 pCell->Height = std::clamp(cell.Height + nBaseHeight, 0, 14);
 
-                if (cell.TileSet == CMapDataExt::BridgeSet || cell.TileSet == CMapDataExt::WoodBridgeSet)
+                if (cell.TileSet == CMapDataExt::BridgeSet || cell.TileSet == CMapDataExt::WoodBridgeSet || BridgeExt::IsBridgeSet(cell.TileSet) || BridgeExt::IsWoodBridgeSet(cell.TileSet))
                 {
                     pCell->Flag.AltIndex = 0;
                 }
@@ -874,7 +875,7 @@ void CopyPaste::ConvertTile(CellData& cell)
             cell.TileSubIndex = rule.subIndexOverride;
 
         auto tileData = CMapDataExt::TileData[CMapDataExt::GetSafeTileIndex(cell.TileIndex)];
-        if (tileData.TileSet == CMapDataExt::BridgeSet || tileData.TileSet == CMapDataExt::WoodBridgeSet)
+        if (tileData.TileSet == CMapDataExt::BridgeSet || tileData.TileSet == CMapDataExt::WoodBridgeSet || BridgeExt::IsBridgeSet(tileData.TileSet) || BridgeExt::IsWoodBridgeSet(tileData.TileSet))
         {
             cell.Flag.AltIndex = 0;
         }

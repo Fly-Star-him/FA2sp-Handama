@@ -2,6 +2,7 @@
 
 #include "../../Algorithms/lzo.h"
 #include "../../Miscs/SaveMap.h"
+#include "../../Extra/BridgeExt.h"
 
 #include <CFinalSunApp.h>
 #include <CFinalSunDlg.h>
@@ -3692,6 +3693,9 @@ void CMapDataExt::InitializeTileDataInfo()
 	HeightBase = CINI::CurrentTheater->GetInteger("General", "HeightBase", -10);
 	ConditionYellow = Variables::RulesMap.GetSingle("AudioVisual", "ConditionYellow", 0.5f);
 	ConditionRed = Variables::RulesMap.GetSingle("AudioVisual", "ConditionRed", 0.25f);
+	BridgeExt::Load();
+	if (CFinalSunDlg::Instance && CFinalSunDlg::Instance->ViewObjects.GetSafeHwnd())
+		((CViewObjectsExt*)&CFinalSunDlg::Instance->ViewObjects)->Redraw();
 
 	AutoShore_ShoreTileSet = ShorePieces;
 	AutoShore_GreenTileSet = GreenTile;
@@ -5692,7 +5696,9 @@ void CMapDataExt::InitializeAllHdmEdition(bool updateMinimap, bool reloadCellDat
 		item.Rubble = Variables::RulesMap.GetBool(ol, "IsRubble");
 		item.Tiberium = Variables::RulesMap.GetBool(ol, "Tiberium");
 		item.Crushable = Variables::RulesMap.GetBool(ol, "Crushable");
-		item.Overrides = Variables::RulesMap.GetBool(ol, "Overrides");
+		item.Overrides = Variables::RulesMap.GetBool(ol, "Overrides")
+			|| BridgeExt::IsBridgeOverlay(static_cast<unsigned short>(ovrIdx))
+			|| BridgeExt::IsWoodBridgeOverlay(static_cast<unsigned short>(ovrIdx));
 		item.Road = Variables::RulesMap.GetString(ol, "Land", "") == "Road";
 		item.CustomPaletteName = CINI::Art->GetString(ol, "Palette");
 		item.TerrainRock = Variables::RulesMap.GetString(ol, "Land", "") == "Rock";

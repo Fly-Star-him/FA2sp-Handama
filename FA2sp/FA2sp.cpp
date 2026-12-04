@@ -1,4 +1,5 @@
 #include "FA2sp.h"
+#include "Extra/MixCipher.h"
 #include "FA2sp.Constants.h"
 #include "Logger.h"
 
@@ -1609,6 +1610,7 @@ bool DetachFromDebugger();
 DEFINE_HOOK(537129, ExeRun, 9)
 {
 	Logger::Initialize();
+	MixCipher::Initialize();
 	Logger::Info(APPLY_INFO);
 	Logger::Wrap(1);
 

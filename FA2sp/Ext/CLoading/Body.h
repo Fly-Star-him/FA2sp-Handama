@@ -20,6 +20,8 @@
 #include <fstream>
 #include <set>
 
+#include "../../Extra/MixCipher.h"
+
 class ImageDataClass;
 class Palette;
 struct TextureResource;
@@ -508,6 +510,7 @@ struct MixFile {
 	std::vector<MixEntry> entries;
 	bool isNested = false; 
 	uint32_t baseOffset = 0;
+	std::shared_ptr<MixCipherHolder> cipher;
 };
 
 struct FindFileHelper {

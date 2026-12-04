@@ -1,4 +1,5 @@
 #include "../CFinalSunDlg/Body.h"
+#include "../../Extra/BridgeExt.h"
 #include "../../Algorithms/Matrix3D.h"
 #include "../../ExtraWindow/CTerrainGenerator/CTerrainGenerator.h"
 #include "../../Helpers/Translations.h"
@@ -1886,7 +1887,7 @@ static void DrawMap()
 		}
 
 		// bridge hack
-		if (tileSetOri == CMapDataExt::BridgeSet || tileSetOri == CMapDataExt::WoodBridgeSet)
+		if (tileSetOri == CMapDataExt::BridgeSet || tileSetOri == CMapDataExt::WoodBridgeSet || BridgeExt::IsBridgeSet(tileSetOri) || BridgeExt::IsWoodBridgeSet(tileSetOri))
 		{
 			int relativeIdx = cell->TileIndex - CMapDataExt::TileSet_starts[tileSetOri];
 			if ((relativeIdx == 0 || relativeIdx == 1) && tileSubIndex != 1)

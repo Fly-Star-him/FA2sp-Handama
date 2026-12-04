@@ -1,4 +1,5 @@
 #include <Helpers/Macro.h>
+#include "../../Extra/BridgeExt.h"
 #include <Drawing.h>
 #include <CPalette.h>
 #include <CLoading.h>
@@ -1186,8 +1187,8 @@ DEFINE_HOOK(46EA64, CIsoView_Draw_MainLoop, 6)
 		}
 
 		// bridge hack
-		if (tileSetOri == CMapDataExt::BridgeSet 
-			|| tileSetOri == CMapDataExt::WoodBridgeSet)
+		if (tileSetOri == CMapDataExt::BridgeSet || tileSetOri == CMapDataExt::WoodBridgeSet
+			|| BridgeExt::IsBridgeSet(tileSetOri) || BridgeExt::IsWoodBridgeSet(tileSetOri))
 		{
 			int relativeIdx = cell->TileIndex - CMapDataExt::TileSet_starts[tileSetOri];
 			if ((relativeIdx == 0 || relativeIdx == 1) && tileSubIndex != 1)
@@ -2375,7 +2376,9 @@ DEFINE_HOOK(46EA64, CIsoView_Draw_MainLoop, 6)
 					cellNextExt.NewOverlay == 0x3B || cellNextExt.NewOverlay == 0x3C || // RAILBRDG1, RAILBRDG2
 					cellNextExt.NewOverlay == 0xED || cellNextExt.NewOverlay == 0xEE || // BRIDGEB1, BRIDGEB2
 					(cellNextExt.NewOverlay >= 0x4A && cellNextExt.NewOverlay <= 0x65) || // LOBRDG 1-28
-					(cellNextExt.NewOverlay >= 0xCD && cellNextExt.NewOverlay <= 0xEC) // LOBRDGB 1-4
+					(cellNextExt.NewOverlay >= 0xCD && cellNextExt.NewOverlay <= 0xEC) || // LOBRDGB 1-4
+					BridgeExt::IsBridgeOverlay(cellNextExt.NewOverlay) ||
+					BridgeExt::IsWoodBridgeOverlay(cellNextExt.NewOverlay)
 					)
 				{
 					auto imageName = CLoadingExt::GetOverlayName(cellNextExt.NewOverlay, cellNext->OverlayData);
@@ -2433,7 +2436,7 @@ DEFINE_HOOK(46EA64, CIsoView_Draw_MainLoop, 6)
 					cellExt->NewOverlay != 0x3B && cellExt->NewOverlay != 0x3C && // RAILBRDG1, RAILBRDG2
 					cellExt->NewOverlay != 0xED && cellExt->NewOverlay != 0xEE && // BRIDGEB1, BRIDGEB2
 					!(cellExt->NewOverlay >= 0x4A && cellExt->NewOverlay <= 0x65) && // LOBRDG 1-28
-					!(cellExt->NewOverlay >= 0xCD && cellExt->NewOverlay <= 0xEC) // LOBRDGB 1-4
+					!(cellExt->NewOverlay >= 0xCD && cellExt->NewOverlay <= 0xEC) && !BridgeExt::IsBridgeOverlay(cellExt->NewOverlay) && !BridgeExt::IsWoodBridgeOverlay(cellExt->NewOverlay) // LOBRDGB 1-4
 					)
 				{
 					auto imageName = CLoadingExt::GetOverlayName(cellExt->NewOverlay, cell->OverlayData);
