@@ -741,62 +741,46 @@ std::unique_ptr<uint8_t[]> MixLoader::LoadFile(const std::string& fileName, size
     mixIdx--;
     if (mixFiles.empty()) return nullptr;
     if (outSize) *outSize = 0;
-    uint32_t id = GetFileID(fileName);
+    const uint32_t id = GetFileID(fileName);
 
-    if (mixIdx >= 0 && mixIdx < (int)mixFiles.size()) {
-        auto& mf = mixFiles[mixIdx];
-        for (auto& e : mf.entries) {
-            if (e.id == id) {
-                if (!mf.fp) {
-                    mf.fp = fopen(mf.path.c_str(), "rb");
-                    if (!mf.fp) return nullptr;
-                }
+    MixFile* mf = nullptr;
+    const MixEntry* entry = nullptr;
 
-                if (!SeekFile64(mf.fp, (int64_t)e.offset)) return nullptr;
-
-                auto buf = std::make_unique<uint8_t[]>((size_t)e.size);
-                size_t got = fread(buf.get(), 1, (size_t)e.size, mf.fp);
-                if (got != (size_t)e.size) {
-                    return nullptr;
-                }
-                MixCipher::DecryptEntryOf(mf.cipher, e.offset, buf.get(), got);
-                if (outSize) *outSize = (size_t)e.size;
-
-#ifndef NDEBUG
-                Logger::Raw("Loaded from ExtMixLoader, file_path = [%s], data_offset = [%d]. ", mf.path, e.offset);
-#endif
-                return buf;
-            }
-        }
-        return nullptr;
-    }
-
-    auto itr = fileMap.find(id);
-    if (itr != fileMap.end())
+    if (mixIdx >= 0 && mixIdx < (int)mixFiles.size())
     {
-        auto& mf = mixFiles[itr->second.mixIndex];
-        const auto& e = mf.entries[itr->second.entryIndex];
-        if (!mf.fp) {
-            mf.fp = fopen(mf.path.c_str(), "rb");
-            if (!mf.fp) return nullptr;
+        mf = &mixFiles[mixIdx];
+        for (const auto& e : mf->entries)
+        {
+            if (e.id == id) { entry = &e; break; }
         }
-
-        if (!SeekFile64(mf.fp, (int64_t)e.offset)) return nullptr;
-
-        auto buf = std::make_unique<uint8_t[]>((size_t)e.size);
-        size_t got = fread(buf.get(), 1, (size_t)e.size, mf.fp);
-        if (got != (size_t)e.size) {
-            return nullptr;
+    }
+    else
+    {
+        auto itr = fileMap.find(id);
+        if (itr != fileMap.end())
+        {
+            mf = &mixFiles[itr->second.mixIndex];
+            entry = &mf->entries[itr->second.entryIndex];
         }
-        MixCipher::DecryptEntryOf(mf.cipher, e.offset, buf.get(), got);
-        if (outSize) *outSize = (size_t)e.size;
-#ifndef NDEBUG
-        Logger::Raw("Loaded from ExtMixLoader, file_path = [%s], data_offset = [%d]. ", mf.path, e.offset);
-#endif
-        return buf;
     }
 
-    return nullptr;
+    if (!mf || !entry) return nullptr;
+
+    if (!mf->fp)
+    {
+        mf->fp = fopen(mf->path.c_str(), "rb");
+        if (!mf->fp) return nullptr;
+    }
+
+    size_t got = 0;
+    auto buf = MixCipher::LoadEntry(mf->fp, mf->cipher, entry->offset, (size_t)entry->size, &got);
+    if (!buf) return nullptr;
+    if (outSize) *outSize = got;
+
+#ifndef NDEBUG
+    Logger::Raw("Loaded from ExtMixLoader, file_path = [%s], data_offset = [%d]. ", mf->path, entry->offset);
+#endif
+    return buf;
 }
 
 bool MixLoader::ExtractFile(const std::string& fileName, const std::string& outPath, int mixIdx)
@@ -817,6 +801,7 @@ bool MixLoader::ExtractFile(const std::string& fileName, const std::string& outP
 
 void MixLoader::Clear() 
 {
+    MixCipher::ClearEntryCache();
     for (auto& mf : mixFiles) {
         if (mf.fp) {
             fclose(mf.fp);

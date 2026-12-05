@@ -56,3 +56,4 @@ Supplementary/*.txt
 Supplementary/UnitTest.xml
 dist/
 bin_output/
+/FinalAlert2YR.dat
