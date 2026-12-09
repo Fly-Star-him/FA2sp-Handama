@@ -453,7 +453,12 @@ namespace MinInfo
             if (!f) return {};
 
             f.seekg(0, std::ios::end);
-            uint32_t file_end = static_cast<uint32_t>(f.tellg());
+            uint64_t file_end = static_cast<uint64_t>(f.tellg());
+            if (MixCipher::ValidOf(holder))
+            {
+                const uint64_t logical_end = MixCipher::LogicalSizeOf(holder);
+                if (logical_end > file_end) file_end = logical_end;
+            }
             if (offset > file_end || static_cast<uint64_t>(offset) + size > file_end) return {};
 
             if (MixCipher::ValidOf(holder)) {
