@@ -462,14 +462,14 @@ namespace MinInfo
             if (offset > file_end || static_cast<uint64_t>(offset) + size > file_end) return {};
 
             if (MixCipher::ValidOf(holder)) {
-                std::vector<uint8_t> buf(size);
-                f.seekg(static_cast<std::streampos>(offset));
-                f.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(size));
-                if (static_cast<size_t>(f.gcount()) != buf.size()) return {};
+                FILE* fp = std::fopen(cPath.c_str(), "rb");
+                if (!fp) return {};
+                size_t got = 0;
+                auto buf = MixCipher::LoadRange(fp, holder, offset, size, &got);
+                std::fclose(fp);
+                if (!buf || got != size) return {};
 
-                MixCipher::DecryptRegionOf(holder, buf.data(), size, offset);
-
-                auto mix = unpack_mix_from_memory(buf.data(), static_cast<uint32_t>(buf.size()));
+                auto mix = unpack_mix_from_memory(buf.get(), static_cast<uint32_t>(got));
                 for (auto& e : mix->files) {
                     e.offset += offset + mix->offset;
                 }
