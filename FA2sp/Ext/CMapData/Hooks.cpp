@@ -21,6 +21,7 @@
 #include "../CTileSetBrowserFrame/TabPages/ScriptSort.h"
 #include "../../Miscs/Palettes.h"
 #include "../../Miscs/Hooks.PreviewFix.h"
+#include "../../Miscs/StringtableLoader.h"
 #include "../CLoading/Body.h"
 #include "../../ExtraWindow/CLuaConsole/CLuaConsole.h"
 
@@ -1093,6 +1094,7 @@ DEFINE_HOOK(49ED34, CMapData_LoadMap_InitializeMapDataExt, 5)
 	Logger::Debug("CMapData::LoadMap(): About to call InitializeAllHdmEdition()\n");
 	CMapDataExt::InitializeAllHdmEdition();
 	CMapDataExt::IsNewMap = false;
+	StringtableLoader::LoadMapStringtables();
 	return 0;
 }
 
@@ -1107,6 +1109,7 @@ DEFINE_HOOK(4B9E38, CMapData_CreateMap_InitializeMapDataExt, 5)
 	CMapDataExt::MapInsectionComments.clear();
 	CMapDataExt::MapFrontsectionComments.clear();
 	CMapDataExt::IsNewMap = true;
+	StringtableLoader::LoadMapStringtables();
 
 	return 0;
 }

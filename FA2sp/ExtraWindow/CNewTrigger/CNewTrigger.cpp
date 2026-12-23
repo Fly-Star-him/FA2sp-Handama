@@ -2426,9 +2426,15 @@ void CNewTrigger::OnSelchangeActionListbox(bool changeCursel, int index)
                 if (ActionParamType[i] == ParamType::CSF && ExtConfigs::TutorialTexts_Viewer && !HeadlessMode)
                 {
                     FString text = valueOri;
-                    auto it = StringtableLoader::CSFFiles_Stringtable.find(value);
-                    if (it != StringtableLoader::CSFFiles_Stringtable.end())
-                        text += " - " + StringtableLoader::CSFFiles_Stringtable[value];
+                    auto customIt = StringtableLoader::MapCustomStringtable.find(value);
+                    if (customIt != StringtableLoader::MapCustomStringtable.end())
+                        text += " - " + customIt->second;
+                    else
+                    {
+                        auto it = StringtableLoader::CSFFiles_Stringtable.find(value);
+                        if (it != StringtableLoader::CSFFiles_Stringtable.end())
+                            text += " - " + StringtableLoader::CSFFiles_Stringtable[value];
+                    }
                     SendMessage(hActionParameter[i], CB_SETCURSEL, -1, NULL);
                     SendMessage(hActionParameter[i], WM_SETTEXT, 0, (LPARAM)text.c_str());
                 }

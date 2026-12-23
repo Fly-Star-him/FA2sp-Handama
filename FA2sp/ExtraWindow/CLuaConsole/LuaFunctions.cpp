@@ -3751,19 +3751,29 @@ namespace LuaFunctions
 		FString search = text ? text : "";
 		int i = 1;
 		LabelMatcher matcher(search.c_str());
-		for (auto& csf : StringtableLoader::CSFFiles_Stringtable)
+		auto addEntry = [&](const FString& label, const FString& value, bool custom)
 		{
 			if (!search.IsEmpty())
 			{
-				bool hit = (matchLabel && matcher.Match(csf.first)) ||
-						   (matchText && matcher.Match(csf.second));
+				bool hit = (matchLabel && matcher.Match(label)) ||
+						   (matchText && matcher.Match(value));
 				if (!hit)
-					continue;
+					return;
 			}
 			sol::table entry = CLuaConsole::Lua.create_table();
-			entry["label"] = csf.first.ToStdString();
-			entry["text"] = csf.second.ToStdString();
+			entry["label"] = label.ToStdString();
+			entry["text"] = value.ToStdString();
+			if (custom)
+				entry["custom"] = true;
 			ret[i++] = entry;
+		};
+		for (auto& csf : StringtableLoader::MapCustomStringtable)
+			addEntry(csf.first, csf.second, true);
+		for (auto& csf : StringtableLoader::CSFFiles_Stringtable)
+		{
+			if (StringtableLoader::IsMapCustomLabel(csf.first))
+				continue;
+			addEntry(csf.first, csf.second, false);
 		}
 		return ret;
 	}

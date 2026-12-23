@@ -23,7 +23,8 @@ public:
         Save = 1011, 
         SetLabel = 1013, 
         Reload = 1015,
-        Apply = 1016
+        Apply = 1016,
+        Edit = 1017
     };
     static void Create(CFinalSunDlg* pWnd);
 
@@ -42,7 +43,17 @@ protected:
     static void OnEditchangeSearch();
     static void OnViewerSelectedChange(NMHDR* pNMHDR);
     static void OnClickApply();
+    static void OnClickAddCustom();
+    static void OnClickEditCustom();
+    static void OnClickDeleteCustom();
+    static void OnEditCustomEntry(int index);
+    static void DeleteSelectedCustomEntry();
+    static int GetSelectedDisplayIndex();
+    static void UpdateCustomButtonState();
+    static bool ShowCustomEntryDialog(FString& label, FString& text, bool labelReadOnly);
+    static void RefreshCustomList(const FString& selectLabel);
 
+    static LRESULT CALLBACK ListViewSubclassProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
     static BOOL CALLBACK DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
 
 private:
@@ -61,6 +72,7 @@ private:
     static HWND hSetLabel;
     static HWND hReload;
     static HWND hApply;
+    static HWND hEdit;
 
 public:
     static FMap<FString>& CurrentCSFMap;
@@ -71,7 +83,13 @@ public:
     static int TriggerParamIndex;
     static WNDPROC g_pOriginalListViewProc;
 
-    static std::vector<std::pair<FString, FString>> m_DisplayData; 
+    struct DisplayEntry
+    {
+        FString Label;
+        FString Text;
+        bool IsCustom = false;
+    };
+    static std::vector<DisplayEntry> m_DisplayData;
     static FString m_SearchText; 
 
     static TransparencyHelper m_transparency;

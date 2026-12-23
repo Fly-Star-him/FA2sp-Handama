@@ -15,18 +15,95 @@
 #include "../Ext/CLoading/Body.h"
 #include "Hooks.INI.h"
 
+namespace
+{
+    // 地图 INI 的 key=value 只能单行：仅在序列化到 INI / 从 INI 读取时做转义互转
+    // \ -> \\, 换行 -> \n, \t -> \t, ; -> \;
+    FString EscapeMapCustomText(const FString& text)
+    {
+        FString escaped;
+        for (const char* p = text.c_str(); *p; ++p)
+        {
+            if (*p == '\\')
+                escaped += "\\\\";
+            else if (*p == '\r')
+            {
+                if (p[1] == '\n')
+                    ++p;
+                escaped += "\\n";
+            }
+            else if (*p == '\n')
+                escaped += "\\n";
+            else if (*p == '\t')
+                escaped += "\\t";
+            else if (*p == ';')
+                escaped += "\\;";
+            else
+                escaped += *p;
+        }
+        return escaped;
+    }
+
+    FString UnescapeMapCustomText(const FString& text)
+    {
+        FString unescaped;
+        for (const char* p = text.c_str(); *p; ++p)
+        {
+            if (*p == '\\' && p[1] != '\0')
+            {
+                if (p[1] == '\\')
+                {
+                    unescaped += '\\';
+                    ++p;
+                    continue;
+                }
+                if (p[1] == 'n')
+                {
+                    // 普通 EDIT 控件需要 CRLF 才会显示换行；保存时统一归回 \n
+                    unescaped += "\r\n";
+                    ++p;
+                    continue;
+                }
+                if (p[1] == 't')
+                {
+                    unescaped += '\t';
+                    ++p;
+                    continue;
+                }
+                if (p[1] == ';')
+                {
+                    unescaped += ';';
+                    ++p;
+                    continue;
+                }
+            }
+            unescaped += *p;
+        }
+        return unescaped;
+    }
+}
+
 bool StringtableLoader::bLoadRes = false;
 char* StringtableLoader::pEDIBuffer = nullptr;
 wchar_t StringtableLoader::pStringBuffer[0x400] = {};
 FMap<FString> StringtableLoader::CSFFiles_Stringtable;
+FMap<FString> StringtableLoader::MapCustomStringtable;
+FMap<FString> StringtableLoader::MapCustomOriginalKeys;
 
 FString StringtableLoader::QueryUIName(const char* pRegName, bool bOnlyOneLine)
 {
     auto uiname = Variables::RulesMap.GetString(pRegName, "UIName", "");
     uiname.MakeLower();
     FString ccstring = "";
-    if (uiname != "" && StringtableLoader::CSFFiles_Stringtable.find(uiname) != StringtableLoader::CSFFiles_Stringtable.end())
-        ccstring = StringtableLoader::CSFFiles_Stringtable[uiname];
+    if (uiname != "")
+    {
+        // 地图 [StringTables] 定义的自定义 CSF 优先级最高
+        if (auto customIt = StringtableLoader::MapCustomStringtable.find(uiname);
+            customIt != StringtableLoader::MapCustomStringtable.end())
+            ccstring = customIt->second;
+        else if (StringtableLoader::CSFFiles_Stringtable.find(uiname) != StringtableLoader::CSFFiles_Stringtable.end())
+            ccstring = StringtableLoader::CSFFiles_Stringtable[uiname];
+    }
     if (ccstring == "")
         ccstring = Variables::RulesMap.GetString(pRegName, "Name", "");
     if (ccstring == "")
@@ -159,6 +236,78 @@ void StringtableLoader::LoadCSFFiles()
     }
 
     WriteCSFFile();
+}
+
+void StringtableLoader::LoadMapStringtables()
+{
+    MapCustomStringtable.clear();
+    MapCustomOriginalKeys.clear();
+
+    if (auto pSection = CINIExt::CurrentDocument->GetSection("StringTables"))
+    {
+        for (const auto& [key, value] : pSection->GetEntities())
+        {
+            FString original = key;
+            FString lower = original;
+            lower.MakeLower();
+            if (lower.empty())
+                continue;
+            MapCustomStringtable[lower] = UnescapeMapCustomText(FString(value));
+            MapCustomOriginalKeys[lower] = original;
+        }
+    }
+}
+
+bool StringtableLoader::IsMapCustomLabel(const FString& label)
+{
+    FString lower = label;
+    lower.MakeLower();
+    return MapCustomStringtable.find(lower) != MapCustomStringtable.end();
+}
+
+FString StringtableLoader::GetMapCustomOriginalKey(const FString& label)
+{
+    FString lower = label;
+    lower.MakeLower();
+    if (auto it = MapCustomOriginalKeys.find(lower); it != MapCustomOriginalKeys.end())
+        return it->second;
+    return lower;
+}
+
+bool StringtableLoader::SetMapCustomStringtable(const FString& label, const FString& text)
+{
+    if (label.empty())
+        return false;
+
+    FString lower = label;
+    lower.MakeLower();
+    FString key = label;
+    if (auto it = MapCustomOriginalKeys.find(lower); it != MapCustomOriginalKeys.end())
+        key = it->second;
+
+    CINIExt::CurrentDocument->WriteString("StringTables", key, EscapeMapCustomText(text));
+    MapCustomStringtable[lower] = text;
+    MapCustomOriginalKeys[lower] = key;
+    return true;
+}
+
+bool StringtableLoader::DeleteMapCustomStringtable(const FString& label)
+{
+    if (label.empty())
+        return false;
+
+    FString lower = label;
+    lower.MakeLower();
+    FString key = lower;
+    if (auto it = MapCustomOriginalKeys.find(lower); it != MapCustomOriginalKeys.end())
+        key = it->second;
+
+    if (!CINIExt::CurrentDocument->DeleteKey("StringTables", key))
+        return false;
+
+    MapCustomStringtable.erase(lower);
+    MapCustomOriginalKeys.erase(lower);
+    return true;
 }
 
 bool StringtableLoader::LoadCSFFile(const char* pName, bool fa2path)
