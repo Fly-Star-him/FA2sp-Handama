@@ -2429,6 +2429,9 @@ void CNewTrigger::OnSelchangeActionListbox(bool changeCursel, int index)
                     auto customIt = StringtableLoader::MapCustomStringtable.find(value);
                     if (customIt != StringtableLoader::MapCustomStringtable.end())
                         text += " - " + customIt->second;
+                    else if (auto rulesIt = StringtableLoader::RulesStringtable.find(value);
+                        rulesIt != StringtableLoader::RulesStringtable.end())
+                        text += " - " + rulesIt->second;
                     else
                     {
                         auto it = StringtableLoader::CSFFiles_Stringtable.find(value);

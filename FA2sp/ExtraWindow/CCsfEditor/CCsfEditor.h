@@ -87,7 +87,8 @@ public:
     {
         FString Label;
         FString Text;
-        bool IsCustom = false;
+        bool IsCustom = false; // 地图 [StringTables]，可编辑
+        bool IsRules = false;  // rules [StringTables]，只读
     };
     static std::vector<DisplayEntry> m_DisplayData;
     static FString m_SearchText; 

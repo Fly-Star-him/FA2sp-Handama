@@ -3751,7 +3751,7 @@ namespace LuaFunctions
 		FString search = text ? text : "";
 		int i = 1;
 		LabelMatcher matcher(search.c_str());
-		auto addEntry = [&](const FString& label, const FString& value, bool custom)
+		auto addEntry = [&](const FString& label, const FString& value, bool custom, bool rules)
 		{
 			if (!search.IsEmpty())
 			{
@@ -3765,15 +3765,24 @@ namespace LuaFunctions
 			entry["text"] = value.ToStdString();
 			if (custom)
 				entry["custom"] = true;
+			if (rules)
+				entry["rules"] = true;
 			ret[i++] = entry;
 		};
 		for (auto& csf : StringtableLoader::MapCustomStringtable)
-			addEntry(csf.first, csf.second, true);
-		for (auto& csf : StringtableLoader::CSFFiles_Stringtable)
+			addEntry(csf.first, csf.second, true, false);
+		for (auto& csf : StringtableLoader::RulesStringtable)
 		{
 			if (StringtableLoader::IsMapCustomLabel(csf.first))
 				continue;
-			addEntry(csf.first, csf.second, false);
+			addEntry(csf.first, csf.second, false, true);
+		}
+		for (auto& csf : StringtableLoader::CSFFiles_Stringtable)
+		{
+			if (StringtableLoader::IsMapCustomLabel(csf.first) ||
+				StringtableLoader::IsRulesStringLabel(csf.first))
+				continue;
+			addEntry(csf.first, csf.second, false, false);
 		}
 		return ret;
 	}

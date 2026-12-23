@@ -87,6 +87,7 @@ bool StringtableLoader::bLoadRes = false;
 char* StringtableLoader::pEDIBuffer = nullptr;
 wchar_t StringtableLoader::pStringBuffer[0x400] = {};
 FMap<FString> StringtableLoader::CSFFiles_Stringtable;
+FMap<FString> StringtableLoader::RulesStringtable;
 FMap<FString> StringtableLoader::MapCustomStringtable;
 FMap<FString> StringtableLoader::MapCustomOriginalKeys;
 
@@ -97,10 +98,13 @@ FString StringtableLoader::QueryUIName(const char* pRegName, bool bOnlyOneLine)
     FString ccstring = "";
     if (uiname != "")
     {
-        // 地图 [StringTables] 定义的自定义 CSF 优先级最高
+        // [StringTables] 优先级：地图 > rules > CSF 文件
         if (auto customIt = StringtableLoader::MapCustomStringtable.find(uiname);
             customIt != StringtableLoader::MapCustomStringtable.end())
             ccstring = customIt->second;
+        else if (auto rulesIt = StringtableLoader::RulesStringtable.find(uiname);
+            rulesIt != StringtableLoader::RulesStringtable.end())
+            ccstring = rulesIt->second;
         else if (StringtableLoader::CSFFiles_Stringtable.find(uiname) != StringtableLoader::CSFFiles_Stringtable.end())
             ccstring = StringtableLoader::CSFFiles_Stringtable[uiname];
     }
@@ -238,8 +242,26 @@ void StringtableLoader::LoadCSFFiles()
     WriteCSFFile();
 }
 
+void StringtableLoader::LoadRulesStringtables()
+{
+    RulesStringtable.clear();
+
+    if (auto pSection = CINI::Rules->GetSection("StringTables"))
+    {
+        for (const auto& [key, value] : pSection->GetEntities())
+        {
+            FString lower = key;
+            lower.MakeLower();
+            if (lower.empty())
+                continue;
+            RulesStringtable[lower] = UnescapeMapCustomText(FString(value));
+        }
+    }
+}
+
 void StringtableLoader::LoadMapStringtables()
 {
+    LoadRulesStringtables();
     MapCustomStringtable.clear();
     MapCustomOriginalKeys.clear();
 
@@ -263,6 +285,13 @@ bool StringtableLoader::IsMapCustomLabel(const FString& label)
     FString lower = label;
     lower.MakeLower();
     return MapCustomStringtable.find(lower) != MapCustomStringtable.end();
+}
+
+bool StringtableLoader::IsRulesStringLabel(const FString& label)
+{
+    FString lower = label;
+    lower.MakeLower();
+    return RulesStringtable.find(lower) != RulesStringtable.end();
 }
 
 FString StringtableLoader::GetMapCustomOriginalKey(const FString& label)

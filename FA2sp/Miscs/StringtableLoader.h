@@ -18,15 +18,18 @@ public:
     static bool LoadToBuffer();
     static FString QueryUIName(const char* pRegName, bool bOnlyOneLine = false);
 
-    // 地图 [StringTables] 段的自定义 CSF（高优先级，覆盖 CSF 文件条目）。
-    // 仅地图里写的这些条目可在编辑器中修改/添加；其他 CSF 文件条目保持只读。
+    // [StringTables] 优先级：地图 > rules > CSF 文件。
+    // 仅地图里写的这些条目可在编辑器中修改/添加；rules 与 CSF 文件条目保持只读。
     static void LoadMapStringtables();
+    static void LoadRulesStringtables();
     static bool IsMapCustomLabel(const FString& label);
+    static bool IsRulesStringLabel(const FString& label);
     static bool SetMapCustomStringtable(const FString& label, const FString& text);
     static bool DeleteMapCustomStringtable(const FString& label);
     static FString GetMapCustomOriginalKey(const FString& label);
 
     static FMap<FString> CSFFiles_Stringtable;
+    static FMap<FString> RulesStringtable;          // 小写标签 -> 文本（rules.ini 的 [StringTables]，只读）
     static FMap<FString> MapCustomStringtable;      // 小写标签 -> 文本
     static FMap<FString> MapCustomOriginalKeys;     // 小写标签 -> 地图原始 key（保留大小写）
     static char* pEDIBuffer;

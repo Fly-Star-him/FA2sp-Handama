@@ -796,7 +796,7 @@ void ExtraWindow::LoadParam_Scenarios(VirtualComboBoxEx& vcb)
 #define MAX_COMBOBOX_STRING_LENGTH 128
 void ExtraWindow::LoadParam_Stringtables(VirtualComboBoxEx& vcb)
 {
-    // 地图 [StringTables] 中定义的自定义 CSF 优先级最高，排在最前面
+    // [StringTables] 优先级：地图 > rules > CSF 文件
     for (auto& x : StringtableLoader::MapCustomStringtable)
     {
         char buffer[MAX_COMBOBOX_STRING_LENGTH + 1];
@@ -804,9 +804,19 @@ void ExtraWindow::LoadParam_Stringtables(VirtualComboBoxEx& vcb)
         buffer[MAX_COMBOBOX_STRING_LENGTH] = _T('\0');
         vcb.AddString(buffer);
     }
-    for (auto& x : StringtableLoader::CSFFiles_Stringtable)
+    for (auto& x : StringtableLoader::RulesStringtable)
     {
         if (StringtableLoader::IsMapCustomLabel(x.first))
+            continue;
+        char buffer[MAX_COMBOBOX_STRING_LENGTH + 1];
+        _tcsncpy(buffer, x.first + " - " + x.second, MAX_COMBOBOX_STRING_LENGTH);
+        buffer[MAX_COMBOBOX_STRING_LENGTH] = _T('\0');
+        vcb.AddString(buffer);
+    }
+    for (auto& x : StringtableLoader::CSFFiles_Stringtable)
+    {
+        if (StringtableLoader::IsMapCustomLabel(x.first) ||
+            StringtableLoader::IsRulesStringLabel(x.first))
             continue;
         char buffer[MAX_COMBOBOX_STRING_LENGTH + 1];
         _tcsncpy(buffer, x.first + " - " + x.second, MAX_COMBOBOX_STRING_LENGTH);

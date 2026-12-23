@@ -285,22 +285,30 @@ void CCsfEditor::BuildDisplayData()
     m_DisplayData.clear();
     const bool hasSearch = !m_SearchText.IsEmpty();
     LabelMatcher matcher(m_SearchText);
-    auto addIfMatch = [&](const FString& label, const FString& text, bool isCustom)
+    auto addIfMatch = [&](const FString& label, const FString& text, bool isCustom, bool isRules)
     {
         if (hasSearch && !(matcher.Match(label) || matcher.Match(text)))
             return;
-        m_DisplayData.push_back({ label, text, isCustom });
+        m_DisplayData.push_back({ label, text, isCustom, isRules });
     };
 
-    // 地图 [StringTables] 中的自定义 CSF 强制排在最上面
+    // [StringTables] 优先级与顺序：地图自定义 > rules > CSF 文件
     for (auto& custom : StringtableLoader::MapCustomStringtable)
-        addIfMatch(custom.first, custom.second, true);
+        addIfMatch(custom.first, custom.second, true, false);
+
+    for (auto& rules : StringtableLoader::RulesStringtable)
+    {
+        if (StringtableLoader::IsMapCustomLabel(rules.first))
+            continue;
+        addIfMatch(rules.first, rules.second, false, true);
+    }
 
     for (auto& csf : CurrentCSFMap)
     {
-        if (StringtableLoader::IsMapCustomLabel(csf.first))
+        if (StringtableLoader::IsMapCustomLabel(csf.first) ||
+            StringtableLoader::IsRulesStringLabel(csf.first))
             continue;
-        addIfMatch(csf.first, csf.second, false);
+        addIfMatch(csf.first, csf.second, false, false);
     }
 }
 
@@ -426,12 +434,23 @@ BOOL CALLBACK CCsfEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
                 if (lvcd->nmcd.dwDrawStage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM))
                 {
                     const int row = static_cast<int>(lvcd->nmcd.dwItemSpec);
-                    const bool custom = row >= 0 && row < (int)m_DisplayData.size()
-                        && m_DisplayData[row].IsCustom;
-                    if (custom)
+                    if (row >= 0 && row < (int)m_DisplayData.size())
                     {
-                        lvcd->clrText = ExtConfigs::EnableDarkMode ? RGB(255, 200, 80) : RGB(180, 90, 0);
-                        SetWindowLongPtr(hWnd, DWLP_MSGRESULT, CDRF_NEWFONT);
+                        const auto& entry = m_DisplayData[row];
+                        if (entry.IsCustom)
+                        {
+                            lvcd->clrText = ExtConfigs::EnableDarkMode ? RGB(255, 200, 80) : RGB(180, 90, 0);
+                            SetWindowLongPtr(hWnd, DWLP_MSGRESULT, CDRF_NEWFONT);
+                        }
+                        else if (entry.IsRules)
+                        {
+                            lvcd->clrText = ExtConfigs::EnableDarkMode ? RGB(120, 210, 255) : RGB(0, 100, 180);
+                            SetWindowLongPtr(hWnd, DWLP_MSGRESULT, CDRF_NEWFONT);
+                        }
+                        else
+                        {
+                            SetWindowLongPtr(hWnd, DWLP_MSGRESULT, CDRF_DODEFAULT);
+                        }
                     }
                     else
                     {
@@ -455,10 +474,11 @@ BOOL CALLBACK CCsfEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
                         const auto& entry = m_DisplayData[index];
                         if (plvdi->item.iSubItem == 0)
                         {
-                            if (entry.IsCustom)
+                            if (entry.IsCustom || entry.IsRules)
                             {
                                 char buffer[256];
-                                _snprintf_s(buffer, sizeof(buffer), _TRUNCATE, "* %s", entry.Label.c_str());
+                                _snprintf_s(buffer, sizeof(buffer), _TRUNCATE,
+                                    entry.IsCustom ? "* %s" : "+ %s", entry.Label.c_str());
                                 lstrcpynA(plvdi->item.pszText, buffer, plvdi->item.cchTextMax);
                             }
                             else
@@ -575,6 +595,11 @@ void CCsfEditor::OnClickApply()
                 customIt != StringtableLoader::MapCustomStringtable.end())
             {
                 text.Format("%s - %s", CurrentSelectedCSFApply, customIt->second);
+            }
+            else if (auto rulesIt = StringtableLoader::RulesStringtable.find(CurrentSelectedCSFApply);
+                rulesIt != StringtableLoader::RulesStringtable.end())
+            {
+                text.Format("%s - %s", CurrentSelectedCSFApply, rulesIt->second);
             }
             else
             {
