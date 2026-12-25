@@ -129,33 +129,33 @@ BOOL CTileSetBrowserFrameExt::PreTranslateMessageExt(MSG* pMsg)
 		}
 		if (nID == (UINT)TeamSort::MenuItem::AddTrigger)
 		{
-			if (IsWindowVisible(CNewTeamTypes::GetHandle()))
+			if (IsWindowVisible(CNewTeamTypes::Preferred().GetHandle()))
 			{
 				TeamSort::CreateFromTeamSort = true;
 				TeamSort::Instance.Menu_AddTrigger();
-				CNewTeamTypes::OnClickNewTeam();
+				CNewTeamTypes::Preferred().OnClickNewTeam();
 				TeamSort::CreateFromTeamSort = false;
 				return TRUE;
 			}
 		}
 		if (nID == (UINT)ScriptSort::MenuItem::AddTrigger)
 		{
-			if (IsWindowVisible(CNewScript::GetHandle()))
+			if (IsWindowVisible(CNewScript::Instance.GetHandle()))
 			{
 				ScriptSort::CreateFromScriptSort = true;
 				ScriptSort::Instance.Menu_AddTrigger();
-				CNewScript::OnClickNewScript();
+				CNewScript::Instance.OnClickNewScript();
 				ScriptSort::CreateFromScriptSort = false;
 				return TRUE;
 			}
 		}
 		if (nID == (UINT)TaskforceSort::MenuItem::AddTrigger)
 		{
-			if (IsWindowVisible(CNewTaskforce::GetHandle()))
+			if (IsWindowVisible(CNewTaskforce::Instance.GetHandle()))
 			{
 				TaskforceSort::CreateFromTaskForceSort = true;
 				TaskforceSort::Instance.Menu_AddTrigger();
-				CNewTaskforce::OnClickNewTaskforce();
+				CNewTaskforce::Instance.OnClickNewTaskforce();
 				TaskforceSort::CreateFromTaskForceSort = false;
 				return TRUE;
 			}
@@ -532,7 +532,9 @@ void CTileSetBrowserFrameExt::InitTabControl()
 	RECT rect;
 	this->GetClientRect(&rect);
 
-	DWORD dwTabStyles = TCS_FIXEDWIDTH | WS_CHILD | WS_VISIBLE;
+	// The themed tab paints the whole pane. Its visible pages need their own
+	// clip region, especially when a resize changes the number of tab rows.
+	DWORD dwTabStyles = TCS_FIXEDWIDTH | WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN;
 	if (ExtConfigs::TileSetBrowserMultiLineTabs)
 		dwTabStyles |= TCS_MULTILINE;
 
@@ -541,8 +543,7 @@ void CTileSetBrowserFrameExt::InitTabControl()
 		rect.left + 2, rect.top + 2, rect.right - 4, rect.bottom - 4,
 		*this, NULL, (HINSTANCE)FA2sp::hInstance, nullptr);
 
-	if (ExtConfigs::EnableDarkMode)
-		::SetWindowSubclass(this->hTabCtrl, DarkTheme::TabCtrlSubclassProc, 0, 0);
+	DarkTheme::ApplyDarkTabTheme(this->hTabCtrl);
 
 	::SendMessage(this->hTabCtrl, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), NULL);
 	::ShowWindow(this->hTabCtrl, SW_SHOW);
@@ -595,6 +596,11 @@ void CTileSetBrowserFrameExt::InitTabControl()
 
 	MapObjectList::Instance.Create(hTabCtrl);
 	MapObjectList::Instance.HideWindow();
+
+	for (HWND tree : { TriggerSort::Instance.GetHwnd(), TagSort::Instance.GetHwnd(),
+		TeamSort::Instance.GetHwnd(), TaskforceSort::Instance.GetHwnd(),
+		ScriptSort::Instance.GetHwnd(), WaypointSort::Instance.GetHwnd() })
+		DarkTheme::ApplyNativeControlTheme(tree);
 }
 
 int CTileSetBrowserFrameExt::GetTabPageHeight()

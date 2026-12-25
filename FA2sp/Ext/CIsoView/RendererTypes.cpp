@@ -475,9 +475,7 @@ ImageDataClassSafe* OverlayType::GetShadowData(BYTE nOverlayData) const
 
 bool Renderer::OverlayType::IsBridge() const
 {
-    return OverlayIndex == 0x18 || OverlayIndex == 0x19 ||
-        OverlayIndex == 0x3B || OverlayIndex == 0x3C ||
-        OverlayIndex == 0xED || OverlayIndex == 0xEE ||
+    return IsHighBridge() ||
         (OverlayIndex >= 0x4A && OverlayIndex <= 0x65) ||
         (OverlayIndex >= 0xCD && OverlayIndex <= 0xEC) ||
         BridgeExt::IsBridgeOverlay(OverlayIndex) ||
@@ -488,7 +486,8 @@ bool Renderer::OverlayType::IsHighBridge() const
 {
     return OverlayIndex == 0x18 || OverlayIndex == 0x19 ||
         OverlayIndex == 0x3B || OverlayIndex == 0x3C ||
-        OverlayIndex == 0xED || OverlayIndex == 0xEE;
+        OverlayIndex == 0xED || OverlayIndex == 0xEE ||
+        CMapDataExt::IsExtraBridgeOverlay(OverlayIndex);
 }
 
 bool Renderer::OverlayType::IsVisibleInMapRendererOrNormal() const
@@ -595,14 +594,14 @@ VehicleType* Renderer::VehicleType::GetAlteredType(const CUnitDataFS& obj, const
     VehicleType* pType = this;
     if (ExtConfigs::InGameDisplay_Water)
     {
-        if ((landType == LandType::Water || landType == LandType::Beach) && obj.IsAboveGround != "1")
+        if ((landType == LandType::Water || landType == LandType::Beach) && !obj.IsAboveGround)
         {
             pType = WaterImage;
         }
     }
     if (ExtConfigs::InGameDisplay_Damage)
     {
-        int HP = atoi(obj.Health);
+        int HP = obj.Health;
         if (static_cast<int>((CMapDataExt::ConditionYellow + 0.001f) * 256) > HP)
         {
             pType = ConditionYellowImage;
@@ -613,7 +612,7 @@ VehicleType* Renderer::VehicleType::GetAlteredType(const CUnitDataFS& obj, const
         }
         if (ExtConfigs::InGameDisplay_Water)
         {
-            if ((landType == LandType::Water || landType == LandType::Beach) && obj.IsAboveGround != "1")
+            if ((landType == LandType::Water || landType == LandType::Beach) && !obj.IsAboveGround)
             {
                 if (static_cast<int>((CMapDataExt::ConditionYellow + 0.001f) * 256) > HP)
                 {
@@ -644,7 +643,7 @@ ImageDataClassSafe* Renderer::VehicleType::GetImageData(const CUnitDataFS& obj, 
     if (DefaultImage && ExtConfigs::UseDefaultUnitImage && pType->ShouldUseDefaultImage)
         pType = DefaultImage;
 
-    int nFacing = (atoi(obj.Facing) * pType->FacingCount / 256) % pType->FacingCount;
+    int nFacing = (std::clamp(obj.Facing, 0, 255) * pType->FacingCount / 256) % pType->FacingCount;
     int tiltIdx = (pType->TiltCount == 1 ? 0 : RampType2TiltType(rampType));
 
     if (tiltIdx > 0)
@@ -679,7 +678,7 @@ ImageDataClassSafe* Renderer::VehicleType::GetShadowData(const CUnitDataFS& obj,
     if (DefaultImage && ExtConfigs::UseDefaultUnitImage && pType->ShouldUseDefaultImage)
         pType = DefaultImage;
 
-    int nFacing = (atoi(obj.Facing) * pType->FacingCount / 256) % pType->FacingCount;
+    int nFacing = (std::clamp(obj.Facing, 0, 255) * pType->FacingCount / 256) % pType->FacingCount;
     int tiltIdx = (pType->TiltCount == 1 ? 0 : RampType2TiltType(rampType));
 
     if (tiltIdx > 0)
@@ -741,7 +740,7 @@ AircraftType* Renderer::AircraftType::GetAlteredType(const CAircraftDataFS& obj)
     AircraftType* pType = this;
     if (ExtConfigs::InGameDisplay_Damage)
     {
-        int HP = atoi(obj.Health);
+        int HP = obj.Health;
         if (static_cast<int>((CMapDataExt::ConditionYellow + 0.001f) * 256) > HP)
         {
             pType = ConditionYellowImage;
@@ -764,7 +763,7 @@ ImageDataClassSafe* Renderer::AircraftType::GetImageData(const CAircraftDataFS& 
     if (DefaultImage && ExtConfigs::UseDefaultUnitImage && pType->ShouldUseDefaultImage)
         pType = DefaultImage;
 
-    int nFacing = (atoi(obj.Facing) * pType->FacingCount / 256) % pType->FacingCount;
+    int nFacing = (std::clamp(obj.Facing, 0, 255) * pType->FacingCount / 256) % pType->FacingCount;
     int tiltIdx = (pType->TiltCount == 1 ? 0 : RampType2TiltType(rampType));
 
     if (tiltIdx > 0)
@@ -810,15 +809,15 @@ ImageDataClassSafe* Renderer::AircraftType::GetTechnoAttachmentImageData(int nFa
     return pType->pImageData[nFacing * pType->TiltCount + tiltIdx];
 }
 
-ImageDataClassSafe* Renderer::InfantryType::GetImageData(const CInfantryData& obj, const LandType landType) const
+ImageDataClassSafe* Renderer::InfantryType::GetImageData(const MapObjects::Data& obj, const LandType landType) const
 {
-    int nFacing = 7 - (atoi(obj.Facing) / 32) % 8;
+    int nFacing = 7 - (std::clamp(obj.Facing, 0, 255) / 32) % 8;
     if (DefaultImage && ExtConfigs::UseDefaultUnitImage && ShouldUseDefaultImage)
         return DefaultImage->pImageData[nFacing];
 
     bool bWater = ExtConfigs::InGameDisplay_Water && Swimable
         && (landType == LandType::Water || landType == LandType::Beach)
-        && obj.IsAboveGround != "1";
+        && !obj.IsAboveGround;
 
     if (bWater)
         return pWaterImageData[nFacing];
@@ -831,15 +830,15 @@ ImageDataClassSafe* Renderer::InfantryType::GetImageData(const CInfantryData& ob
     return pImageData[nFacing];
 }
 
-ImageDataClassSafe* Renderer::InfantryType::GetShadowData(const CInfantryData& obj, const LandType landType) const
+ImageDataClassSafe* Renderer::InfantryType::GetShadowData(const MapObjects::Data& obj, const LandType landType) const
 {
-    int nFacing = 7 - (atoi(obj.Facing) / 32) % 8;
+    int nFacing = 7 - (std::clamp(obj.Facing, 0, 255) / 32) % 8;
     if (DefaultImage && ExtConfigs::UseDefaultUnitImage && ShouldUseDefaultImage)
         return DefaultImage->pShadowData[nFacing];
 
     bool bWater = ExtConfigs::InGameDisplay_Water && Swimable
         && (landType == LandType::Water || landType == LandType::Beach)
-        && obj.IsAboveGround != "1";
+        && !obj.IsAboveGround;
 
     if (bWater)
         return pWaterShadowData[nFacing];
@@ -935,32 +934,34 @@ void Renderer::Building::Reload(short index)
     Visible = false;
     firstDrawA = true;
     firstDrawB = true;
-    pType = nullptr;
-    pRenderData = nullptr;
-
-    if (index < 0 || index >= CMapDataExt::StructureIndexMap.size())
+    Group = {};
+    Slot = index;
+    const auto* object = MapObjects::Objects(MapObjects::Kind::Building).At(index);
+    if (!object)
     {
+        pType = nullptr;
+        pObjectData = nullptr;
         return;
     }
-
-    auto StrINIIndex = CMapDataExt::StructureIndexMap[index];
-    if (StrINIIndex < 0 
-        || StrINIIndex >= CMapDataExt::BuildingDatasExt.size()
-        || StrINIIndex >= CMapDataExt::BuildingRenderDatasFix.size())
-        return;
-        
-    IniIndex = StrINIIndex;   
-    auto& data = CMapDataExt::GetBuildingDataFsFromMap(StrINIIndex);
-    pObjectData = &data;
-    pType = GetOrCreateBuilding(data.TypeID);
-    pRenderData = &CMapDataExt::BuildingRenderDatasFix[StrINIIndex];
+    Placement = object->Placement;
+    pObjectData = MapObjects::RenderData(MapObjects::Kind::Building, *object);
+    const auto& data = *pObjectData;
+    if (!pType || typeEpoch != TypeEpoch || objectRevision != object->Revision)
+    {
+        pType = GetOrCreateBuilding(data.TypeID);
+        typeEpoch = TypeEpoch;
+        objectRevision = object->Revision;
+    }
+    if (static_cast<size_t>(index) >= CMapDataExt::BuildingRenderDatasFix.size()) return;
+    pRenderData = &CMapDataExt::BuildingRenderDatasFix[index];
     pCellData = CMapData::Instance->TryGetCellAt(pRenderData->X, pRenderData->Y);
+    BuildingSeed = object->BuildingSeed;
     HouseColor = pRenderData->HouseColor;
 
     if (CLoadingExt::ObjectsNeedReloaded)
     {
         auto pType = GetType();
-        BGRStruct color(HouseColor);
+
         if (ExtConfigs::DirectXRendering)
         {
             bool bunker = pType->CanOccupyFire && pType->TechLevel < 0;
@@ -973,8 +974,7 @@ void Renderer::Building::Reload(short index)
                     {
                         if (ImageDataClassSafe::IsValidImage(pData.get()))
                         {                   
-                            auto newPal = PalettesManager::GetColoredPalette(pData->pPalette, color);
-                            pData->GetBuildingColoredTextures(newPal, color);
+                            pData->GetBuildingColoredTextures(pData->pPalette, HouseColor, true);
                         }
                     }
     
@@ -1000,8 +1000,7 @@ void Renderer::Building::Reload(short index)
             {
                 if (ImageDataClassSafe::IsValidImage(pUpgData))
                 {                   
-                    auto newPal = PalettesManager::GetColoredPalette(pUpgData->pPalette, color);
-                    pUpgData->GetBuildingColoredTextures(newPal, color);
+                    pUpgData->GetBuildingColoredTextures(pUpgData->pPalette, HouseColor, true);
                 }
 
                 if (ImageDataClassSafe::IsValidImage(pUpgShadow))
@@ -1019,12 +1018,14 @@ void Renderer::Building::Reload(short index)
     bool RenderMapVisible = false;
     if (CIsoViewExt::DrawStructuresFilter && CViewObjectsExt::BuildingBrushDlgBF)
     {     
-        auto CheckValue = [&](int nCheckBoxIdx, const ppmfc::CString& src, const ppmfc::CString& dst)
+        auto CheckValue = [&](int nCheckBoxIdx, const ppmfc::CString& src, const auto& dst)
         {
             if (CViewObjectsExt::BuildingBrushBoolsBF[nCheckBoxIdx - 1300])
             {
-                if (dst == src) return true;
-                else return false;
+                if constexpr (std::is_integral_v<std::decay_t<decltype(dst)>>)
+                    return static_cast<int>(dst) == atoi(src);
+                else
+                    return dst == src;
             }
             return true;
         };
@@ -1063,7 +1064,7 @@ void Renderer::Building::Reload(short index)
     Visible = FilterVisible && RenderMapVisible;
 }
 
-void Renderer::Building::InitOnPaste(CBuildingDataFS& data, BuildingRenderData& render)
+void Renderer::Building::InitOnPaste(const CBuildingDataFS& data, BuildingRenderData& render)
 {
     Visible = true;
     firstDrawA = true;
@@ -1075,9 +1076,9 @@ void Renderer::Building::InitOnPaste(CBuildingDataFS& data, BuildingRenderData& 
     HouseColor = pRenderData->HouseColor;
 }
 
-CBuildingDataFS* Renderer::Building::GetData()
+const CBuildingDataFS* Renderer::Building::GetData()
 {
-    return static_cast<CBuildingDataFS*>(pObjectData);
+    return pObjectData;
 }
 
 bool Renderer::Object::IsVisible()
@@ -1085,61 +1086,67 @@ bool Renderer::Object::IsVisible()
     return Visible;
 }
 
-short Renderer::Object::GetIniIndex()
-{
-    return IniIndex;
-}
-
-COLORREF Renderer::Object::GetHouseColor()
+RemapColor Renderer::Object::GetHouseColor()
 {
     return HouseColor;
 }
 
-void Renderer::Vehicle::Reload(short index)
+RemapColor Renderer::FrameHouseColors::Get(const char* house)
+{
+    if (!house)
+        return CMapDataExt::GetHouseRemapColor(nullptr);
+    if (const auto it = values.find(house); it != values.end())
+        return it->second;
+    const auto color = CMapDataExt::GetHouseRemapColor(house);
+    values.emplace(house, color);
+    return color;
+}
+
+void Renderer::Vehicle::Reload(short index, FrameHouseColors* colors)
 {
     Visible = false;
-    pType = nullptr;
-
-    if (index < 0 || index >= CMapDataExt::UnitDatasExt.size())
+    const auto* object = MapObjects::Objects(MapObjects::Kind::Unit).At(index);
+    if (!object)
     {
+        pType = nullptr;
+        pObjectData = nullptr;
         return;
     }
-    
-    IniIndex = index;   
-    auto& data = CMapDataExt::GetUnitDadaFsFromMap(index);
-    pObjectData = &data;
-    pType = GetOrCreateVehicle(data.TypeID);
-    HouseColor = Miscs::GetColorRef(data.House);
-
-    if (CLoadingExt::ObjectsNeedReloaded && ExtConfigs::DirectXRendering)
+    pObjectData = MapObjects::RenderData(MapObjects::Kind::Unit, *object);
+    const auto& data = *pObjectData;
+    if (!pType || typeEpoch != TypeEpoch || objectRevision != object->Revision)
     {
-        auto pType = GetType();
-        BGRStruct color(HouseColor);
-        for (int i = 0; i < pType->FacingCount; ++i)
-        {
-            auto pData = pType->GetImageData(data, LandType::Water);
-            if (ImageDataClassSafe::IsValidImage(pData))
-            {  
-                auto newPal = PalettesManager::GetColoredPalette(pData->pPalette, color);
-                pData->GetColoredTexture(newPal, color);                 
-            }
-            pData = pType->GetImageData(data, LandType::Clear13);
-            if (ImageDataClassSafe::IsValidImage(pData))
-            {  
-                auto newPal = PalettesManager::GetColoredPalette(pData->pPalette, color);
-                pData->GetColoredTexture(newPal, color);                 
-            }
+        pType = GetOrCreateVehicle(data.TypeID);
+        typeEpoch = TypeEpoch;
+        objectRevision = object->Revision;
+    }
+    auto* type = static_cast<VehicleType*>(pType);
+    HouseColor = colors ? colors->Get(data.House) : CMapDataExt::GetHouseRemapColor(data.House);
 
-            pData = pType->GetShadowData(data, LandType::Water);
-            if (ImageDataClassSafe::IsValidImage(pData))
-            {                   
-                pData->GetTexture();
-            }
-            pData = pType->GetShadowData(data, LandType::Clear13);
-            if (ImageDataClassSafe::IsValidImage(pData))
-            {                   
-                pData->GetTexture();
-            }
+    if (CLoadingExt::ObjectsNeedReloaded && ExtConfigs::DirectXRendering && type->FacingCount > 0)
+    {
+        auto pData = type->GetImageData(data, LandType::Water);
+        if (ImageDataClassSafe::IsValidImage(pData))
+        {
+            auto newPal = PalettesManager::GetColoredPalette(pData->pPalette, HouseColor);
+            pData->GetColoredTexture(newPal, HouseColor);
+        }
+        pData = type->GetImageData(data, LandType::Clear13);
+        if (ImageDataClassSafe::IsValidImage(pData))
+        {
+            auto newPal = PalettesManager::GetColoredPalette(pData->pPalette, HouseColor);
+            pData->GetColoredTexture(newPal, HouseColor);
+        }
+
+        pData = type->GetShadowData(data, LandType::Water);
+        if (ImageDataClassSafe::IsValidImage(pData))
+        {
+            pData->GetTexture();
+        }
+        pData = type->GetShadowData(data, LandType::Clear13);
+        if (ImageDataClassSafe::IsValidImage(pData))
+        {
+            pData->GetTexture();
         }
     }
 
@@ -1151,12 +1158,14 @@ void Renderer::Vehicle::Reload(short index)
 
     if (CIsoViewExt::DrawUnitsFilter && CViewObjectsExt::VehicleBrushDlgF)
     {
-        auto CheckValue = [&](int nCheckBoxIdx, const ppmfc::CString& src, const ppmfc::CString& dst)
+        auto CheckValue = [&](int nCheckBoxIdx, const ppmfc::CString& src, const auto& dst)
         {
             if (CViewObjectsExt::VehicleBrushBoolsF[nCheckBoxIdx - 1300])
             {
-                if (dst == src) return true;
-                else return false;
+                if constexpr (std::is_integral_v<std::decay_t<decltype(dst)>>)
+                    return static_cast<int>(dst) == atoi(src);
+                else
+                    return dst == src;
             }
             return true;
         };
@@ -1170,7 +1179,7 @@ void Renderer::Vehicle::Reload(short index)
                 CheckValue(1304, CViewObjectsExt::VehicleBrushDlgF->CString_VeteranLevel, data.VeterancyPercentage) &&
                 CheckValue(1305, CViewObjectsExt::VehicleBrushDlgF->CString_Group, data.Group) &&
                 CheckValue(1306, CViewObjectsExt::VehicleBrushDlgF->CString_OnBridge, data.IsAboveGround) &&
-                CheckValue(1307, CViewObjectsExt::VehicleBrushDlgF->CString_FollowerID, data.FollowsIndex) &&
+                CheckValue(1307, CViewObjectsExt::VehicleBrushDlgF->CString_FollowerID, MapObjects::Objects(MapObjects::Kind::Unit).FollowIndex(*object)) &&
                 CheckValue(1308, CViewObjectsExt::VehicleBrushDlgF->CString_AutoCreateNoRecruitable, data.AutoNORecruitType) &&
                 CheckValue(1309, CViewObjectsExt::VehicleBrushDlgF->CString_AutoCreateYesRecruitable, data.AutoYESRecruitType) &&
                 CheckValue(1310, CViewObjectsExt::VehicleBrushDlgF->CString_Tag, data.Tag))
@@ -1191,56 +1200,56 @@ void Renderer::Vehicle::Reload(short index)
     Visible = FilterVisible && RenderMapVisible;
 }
 
-CUnitDataFS* Renderer::Vehicle::GetData()
+const CUnitDataFS* Renderer::Vehicle::GetData()
 {
-    return static_cast<CUnitDataFS*>(pObjectData);
+    return pObjectData;
 }
 
-void Renderer::Infantry::Reload(short index)
+void Renderer::Infantry::Reload(short index, FrameHouseColors* colors)
 {
     Visible = false;
-    pType = nullptr;
-
-    if (index < 0 || index >= CMapDataExt::Instance->InfantryDatas.size())
+    const auto* object = MapObjects::Objects(MapObjects::Kind::Infantry).At(index);
+    if (!object)
     {
+        pType = nullptr;
+        pObjectData = nullptr;
         return;
     }
-    
-    IniIndex = index;   
-    auto& data = CMapDataExt::GetInfantryDataFromMap(index);
-    pObjectData = &data;
-    pType = GetOrCreateInfantry(data.TypeID);
-    HouseColor = Miscs::GetColorRef(data.House);
-
-    if (CLoadingExt::ObjectsNeedReloaded && ExtConfigs::DirectXRendering)
+    pObjectData = MapObjects::RenderData(MapObjects::Kind::Infantry, *object);
+    const auto& data = *pObjectData;
+    if (!pType || typeEpoch != TypeEpoch || objectRevision != object->Revision)
     {
-        auto pType = GetType();
-        BGRStruct color(HouseColor);
-        for (int i = 0; i < pType->FacingCount; ++i)
-        {
-            auto pData = pType->GetImageData(data, LandType::Water);
-            if (ImageDataClassSafe::IsValidImage(pData))
-            {  
-                auto newPal = PalettesManager::GetColoredPalette(pData->pPalette, color);
-                pData->GetColoredTexture(newPal, color);                 
-            }
-            pData = pType->GetImageData(data, LandType::Clear13);
-            if (ImageDataClassSafe::IsValidImage(pData))
-            {  
-                auto newPal = PalettesManager::GetColoredPalette(pData->pPalette, color);
-                pData->GetColoredTexture(newPal, color);                 
-            }
+        pType = GetOrCreateInfantry(data.TypeID);
+        typeEpoch = TypeEpoch;
+        objectRevision = object->Revision;
+    }
+    auto* type = static_cast<InfantryType*>(pType);
+    HouseColor = colors ? colors->Get(data.House) : CMapDataExt::GetHouseRemapColor(data.House);
 
-            pData = pType->GetShadowData(data, LandType::Water);
-            if (ImageDataClassSafe::IsValidImage(pData))
-            {                   
-                pData->GetTexture();
-            }
-            pData = pType->GetShadowData(data, LandType::Clear13);
-            if (ImageDataClassSafe::IsValidImage(pData))
-            {                   
-                pData->GetTexture();
-            }
+    if (CLoadingExt::ObjectsNeedReloaded && ExtConfigs::DirectXRendering && type->FacingCount > 0)
+    {
+        auto pData = type->GetImageData(data, LandType::Water);
+        if (ImageDataClassSafe::IsValidImage(pData))
+        {
+            auto newPal = PalettesManager::GetColoredPalette(pData->pPalette, HouseColor);
+            pData->GetColoredTexture(newPal, HouseColor);
+        }
+        pData = type->GetImageData(data, LandType::Clear13);
+        if (ImageDataClassSafe::IsValidImage(pData))
+        {
+            auto newPal = PalettesManager::GetColoredPalette(pData->pPalette, HouseColor);
+            pData->GetColoredTexture(newPal, HouseColor);
+        }
+
+        pData = type->GetShadowData(data, LandType::Water);
+        if (ImageDataClassSafe::IsValidImage(pData))
+        {
+            pData->GetTexture();
+        }
+        pData = type->GetShadowData(data, LandType::Clear13);
+        if (ImageDataClassSafe::IsValidImage(pData))
+        {
+            pData->GetTexture();
         }
     }
 
@@ -1251,12 +1260,14 @@ void Renderer::Infantry::Reload(short index)
     bool RenderMapVisible = false;
     if (CIsoViewExt::DrawInfantriesFilter && CViewObjectsExt::InfantryBrushDlgF)
     {
-        auto CheckValue = [&](int nCheckBoxIdx, const ppmfc::CString& src, const ppmfc::CString& dst)
+        auto CheckValue = [&](int nCheckBoxIdx, const ppmfc::CString& src, const auto& dst)
         {
             if (CViewObjectsExt::InfantryBrushBoolsF[nCheckBoxIdx - 1300])
             {
-                if (dst == src) return true;
-                else return false;
+                if constexpr (std::is_integral_v<std::decay_t<decltype(dst)>>)
+                    return static_cast<int>(dst) == atoi(src);
+                else
+                    return dst == src;
             }
             return true;
         };
@@ -1291,14 +1302,14 @@ void Renderer::Infantry::Reload(short index)
     Visible = FilterVisible && RenderMapVisible;
 }
 
-CInfantryData* Renderer::Infantry::GetData()
+const MapObjects::Data* Renderer::Infantry::GetData()
 {
-    return static_cast<CInfantryData*>(pObjectData);
+    return pObjectData;
 }
 
 void Renderer::Infantry::OffsetInfantrySubcell(int& x, int& y, int rampType)
 {
-	OffsetInfantrySubcell(x, y, atoi(GetData()->SubCell), rampType);
+	OffsetInfantrySubcell(x, y, GetData()->SubCell, rampType);
 }
 
 void Renderer::Infantry::OffsetInfantrySubcell(int& x, int& y, int subcell, int rampType)
@@ -1362,34 +1373,34 @@ void Renderer::Infantry::OffsetInfantrySubcell(int& x, int& y, int subcell, int 
     }
 }
 
-void Renderer::Aircraft::Reload(short index)
+void Renderer::Aircraft::Reload(short index, FrameHouseColors* colors)
 {
     Visible = false;
-    pType = nullptr;
-
-    if (index < 0 || index >= CMapDataExt::AircraftDatasExt.size())
+    const auto* object = MapObjects::Objects(MapObjects::Kind::Aircraft).At(index);
+    if (!object)
     {
+        pType = nullptr;
+        pObjectData = nullptr;
         return;
     }
-    
-    IniIndex = index;   
-    auto& data = CMapDataExt::GetAircraftDataFsFromMap(index);
-    pObjectData = &data;
-    pType = GetOrCreateAircraft(data.TypeID);
-    HouseColor = Miscs::GetColorRef(data.House);
-
-    if (CLoadingExt::ObjectsNeedReloaded && ExtConfigs::DirectXRendering)
+    pObjectData = MapObjects::RenderData(MapObjects::Kind::Aircraft, *object);
+    const auto& data = *pObjectData;
+    if (!pType || typeEpoch != TypeEpoch || objectRevision != object->Revision)
     {
-        auto pType = GetType();
-        BGRStruct color(HouseColor);
-        for (int i = 0; i < pType->FacingCount; ++i)
+        pType = GetOrCreateAircraft(data.TypeID);
+        typeEpoch = TypeEpoch;
+        objectRevision = object->Revision;
+    }
+    auto* type = static_cast<AircraftType*>(pType);
+    HouseColor = colors ? colors->Get(data.House) : CMapDataExt::GetHouseRemapColor(data.House);
+
+    if (CLoadingExt::ObjectsNeedReloaded && ExtConfigs::DirectXRendering && type->FacingCount > 0)
+    {
+        auto pData = type->GetImageData(data);
+        if (ImageDataClassSafe::IsValidImage(pData))
         {
-            auto pData = pType->GetImageData(data);
-            if (ImageDataClassSafe::IsValidImage(pData))
-            {  
-                auto newPal = PalettesManager::GetColoredPalette(pData->pPalette, color);
-                pData->GetColoredTexture(newPal, color);                 
-            }
+            auto newPal = PalettesManager::GetColoredPalette(pData->pPalette, HouseColor);
+            pData->GetColoredTexture(newPal, HouseColor);
         }
     }
 
@@ -1400,12 +1411,14 @@ void Renderer::Aircraft::Reload(short index)
     bool RenderMapVisible = false;
     if (CIsoViewExt::DrawAircraftsFilter && CViewObjectsExt::AircraftBrushDlgF)
     {
-        auto CheckValue = [&](int nCheckBoxIdx, const ppmfc::CString& src, const ppmfc::CString& dst)
+        auto CheckValue = [&](int nCheckBoxIdx, const ppmfc::CString& src, const auto& dst)
         {
             if (CViewObjectsExt::AircraftBrushBoolsF[nCheckBoxIdx - 1300])
             {
-                if (dst == src) return true;
-                else return false;
+                if constexpr (std::is_integral_v<std::decay_t<decltype(dst)>>)
+                    return static_cast<int>(dst) == atoi(src);
+                else
+                    return dst == src;
             }
             return true;
         };
@@ -1438,9 +1451,9 @@ void Renderer::Aircraft::Reload(short index)
     Visible = FilterVisible && RenderMapVisible;
 }
 
-CAircraftDataFS* Renderer::Aircraft::GetData()
+const CAircraftDataFS* Renderer::Aircraft::GetData()
 {
-    return static_cast<CAircraftDataFS*>(pObjectData);
+    return pObjectData;
 }
 
 VehicleType* Renderer::Vehicle::GetType()

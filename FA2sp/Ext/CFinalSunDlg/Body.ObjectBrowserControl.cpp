@@ -1,4 +1,7 @@
 #include "Body.h"
+#include "../../MapObjects/CellLayers.h"
+#include "../CLoading/AssetLookup.h"
+#include <chrono>
 
 #include "../../Extra/BridgeExt.h"
 #include "../../Helpers/Translations.h"
@@ -26,7 +29,6 @@
 #include "../CFinalSunApp/Body.h"
 #include "../../Helpers/Helper.h"
 #include "../../Miscs/DialogStyle.h"
-#include "../../Miscs/UserScripts.h"
 #include "../../ExtraWindow/CTechnoDialog/CTechnoDialog.h"
 #include <CRandomTree.h>
 #include "../../ExtraWindow/CMeasurementToolbox/CMeasurementToolbox.h"
@@ -93,11 +95,12 @@ std::vector<FString> CViewObjectsExt::ObjectFilterA;
 std::vector<FString> CViewObjectsExt::ObjectFilterI;
 std::vector<FString> CViewObjectsExt::ObjectFilterV;
 std::vector<FString> CViewObjectsExt::ObjectFilterBN;
-std::vector<FString> CViewObjectsExt::ObjectFilterCT;
+FHashSet CViewObjectsExt::ObjectFilterCT;
 std::map<int, int> CViewObjectsExt::WallDamageStages;
 
 bool CViewObjectsExt::InitPropertyDlgFromProperty{ false };
 int CViewObjectsExt::PlacingWall = -1;
+int CViewObjectsExt::PlacingExtraBridge = -1;
 int CViewObjectsExt::PlacingRandomRock = -1;
 int CViewObjectsExt::PlacingRandomSmudge = -1;
 int CViewObjectsExt::PlacingRandomTerrain = -1;
@@ -150,6 +153,20 @@ struct TreeStateItem
 
 static std::vector<TreeStateItem> g_TreeState;
 static bool g_InsideRedraw = false;
+static std::unordered_map<std::string, int> g_ThumbnailIndices;
+
+static std::string ThumbnailDirectory()
+{
+    std::string path = CFinalSunAppExt::ExePathExt();
+    path += "\\thumbnails";
+    return path;
+}
+
+static void EnsureThumbnailDirectory()
+{
+    std::error_code ec;
+    fs::create_directories(ThumbnailDirectory(), ec);
+}
 
 HTREEITEM CViewObjectsExt::InsertString(const char* pString, DWORD dwItemData,
     HTREEITEM hParent, HTREEITEM hInsertAfter, const char* pOriString)
@@ -159,28 +176,36 @@ HTREEITEM CViewObjectsExt::InsertString(const char* pString, DWORD dwItemData,
     
     if (ExtConfigs::TreeViewCameo_Display)
     {
+        // Several entries can use the same on-disk thumbnail. Indices
+        // belong to this image list and must never survive its replacement.
+        auto loadIcon = [&](const std::string& path, COLORREF mask)
+        {
+            if (g_InsideRedraw)
+            {
+                if (auto it = g_ThumbnailIndices.find(path); it != g_ThumbnailIndices.end())
+                {
+                    this->GetTreeCtrl().SetItemImage(item, it->second, it->second);
+                    return true;
+                }
+            }
+            CBitmap bitmap;
+            if (!CLoadingExt::LoadBMPToCBitmap(path.c_str(), bitmap))
+                return false;
+            const int index = m_ImageList.Add(&bitmap, mask);
+            if (g_InsideRedraw && index >= 0)
+                g_ThumbnailIndices.emplace(path, index);
+            this->GetTreeCtrl().SetItemImage(item, index, index);
+            return true;
+        };
         if (pOriString)
         {
             std::string pics = CFinalSunAppExt::ExePathExt;
-            pics += "\\pics";
-            if (fs::exists(pics) && fs::is_directory(pics))
-            {
-                pics += "\\";
-                pics += pOriString;
-                pics += ".bmp";
-                if (fs::exists(pics))
-                {
-                    CBitmap cBitmap;
-                    if (CLoadingExt::LoadBMPToCBitmap(pics.c_str(), cBitmap))
-                    {
-                        int index = m_ImageList.Add(&cBitmap, RGB(255, 255, 255));
-                        this->GetTreeCtrl().SetItemImage(item, index, index);
-                        return item;
-                    }
-                }
-            }   
+            pics += "\\pics\\";
+            pics += pOriString;
+            pics += ".bmp";
+            if (loadIcon(pics, RGB(255, 255, 255)))
+                return item;
         }
-    
         if (InsertingSpecialBitmap)
         {
             CIsoViewExt::ScaleBitmap(&SpecialBitmap, ExtConfigs::TreeViewCameo_Size, RGB(255, 255, 255), true, false);
@@ -201,24 +226,13 @@ HTREEITEM CViewObjectsExt::InsertString(const char* pString, DWORD dwItemData,
                 fileName.Format("%s-tile-%d-%d.bmp", CINIExt::CurrentDocument->GetString("Map", "Theater"),
                     InsertingTileIndex, ExtConfigs::TreeViewCameo_Size);
 
-                std::string path = CFinalSunAppExt::ExePathExt();
-                path += "\\thumbnails";
-                if (!fs::exists(path) || !fs::is_directory(path))
-                {
-                    fs::create_directories(path);
-                }
+                if (!g_InsideRedraw)
+                    EnsureThumbnailDirectory();
+                std::string path = ThumbnailDirectory();
                 path += "\\";
                 path += fileName;
-                if (fs::exists(path))
-                {
-                    CBitmap cBitmap;
-                    if (CLoadingExt::LoadBMPToCBitmap(path.c_str(), cBitmap))
-                    {
-                        int index = m_ImageList.Add(&cBitmap, RGB(255, 0, 255));
-                        this->GetTreeCtrl().SetItemImage(item, index, index);
-                        return item;
-                    }
-                }
+                if (loadIcon(path, RGB(255, 0, 255)))
+                    return item;
 
                 ImageDataClass data;
                 data.pImageBuffer = subTile.ImageData;
@@ -284,12 +298,9 @@ HTREEITEM CViewObjectsExt::InsertString(const char* pString, DWORD dwItemData,
                 }
                 break;
             }
-            std::string path = CFinalSunAppExt::ExePathExt();
-            path += "\\thumbnails";
-            if (!fs::exists(path) || !fs::is_directory(path))
-            {
-                fs::create_directories(path);
-            }
+            if (!g_InsideRedraw)
+                EnsureThumbnailDirectory();
+            std::string path = ThumbnailDirectory();
             FString fileName;
             fileName.Format("%s-%d.bmp", fileID, ExtConfigs::TreeViewCameo_Size);
             if (InsertingOverlay > -1)
@@ -299,16 +310,8 @@ HTREEITEM CViewObjectsExt::InsertString(const char* pString, DWORD dwItemData,
             }
             path += "\\";
             path += fileName;
-            if (fs::exists(path))
-            {
-                CBitmap cBitmap;
-                if (CLoadingExt::LoadBMPToCBitmap(path.c_str(), cBitmap))
-                {
-                    int index = m_ImageList.Add(&cBitmap, RGB(255, 0, 255));
-                    this->GetTreeCtrl().SetItemImage(item, index, index);
-                    return item;
-                }
-            }
+            if (loadIcon(path, RGB(255, 0, 255)))
+                return item;
             if (InsertingOverlay > -1)
             {
                 auto imageName = CLoadingExt::GetOverlayName(InsertingOverlay, InsertingOverlayData);
@@ -451,37 +454,16 @@ int CViewObjectsExt::PropagateFirstNonZeroIcon(HTREEITEM hItem)
     int image = 0, selected = 0;
     tree.GetItemImage(hItem, image, selected);
 
-    if (image != 0)
-        return image;
-
-    HTREEITEM hChild = tree.GetChildItem(hItem);
-    while (hChild)
+    for (HTREEITEM child = tree.GetChildItem(hItem); child; child = tree.GetNextSiblingItem(child))
     {
-        int childIcon = PropagateFirstNonZeroIcon(hChild);
-        if (childIcon != 0)
+        const int childIcon = PropagateFirstNonZeroIcon(child);
+        if (!image && childIcon)
         {
-            tree.SetItemImage(hItem, childIcon, childIcon);
-            return childIcon;
+            image = childIcon;
+            tree.SetItemImage(hItem, image, image);
         }
-
-        hChild = tree.GetNextSiblingItem(hChild);
     }
-    return 0;
-}
-
-void CViewObjectsExt::UpdateTreeIconsForSubtree(HTREEITEM hItem)
-{
-    if (!hItem) return;
-    auto& tree = this->GetTreeCtrl();
-
-    HTREEITEM hChild = tree.GetChildItem(hItem);
-    while (hChild)
-    {
-        UpdateTreeIconsForSubtree(hChild);
-        hChild = tree.GetNextSiblingItem(hChild);
-    }
-
-    PropagateFirstNonZeroIcon(hItem);
+    return image;
 }
 
 void CViewObjectsExt::Redraw()
@@ -494,14 +476,21 @@ void CViewObjectsExt::Redraw()
         return;
     }
 
+    const auto start = std::chrono::steady_clock::now();
+    AssetLookup::Batch assets("Object browser");
     g_InsideRedraw = true;
+    const auto hTree = this->GetTreeCtrl().GetSafeHwnd();
+    const bool redraw = (::GetWindowLong(hTree, GWL_STYLE) & WS_VISIBLE) != 0;
+    if (redraw)
+        ::SendMessage(hTree, WM_SETREDRAW, FALSE, 0);
 
 	if (ExtConfigs::TreeViewCameo_Display)
     {
+        EnsureThumbnailDirectory();
         if (m_ImageList.GetSafeHandle())
             m_ImageList.DeleteImageList();
 
-        m_ImageList.Create(ExtConfigs::TreeViewCameo_Size, ExtConfigs::TreeViewCameo_Size, ILC_COLOR24 | ILC_MASK, 4, 4);
+        m_ImageList.Create(ExtConfigs::TreeViewCameo_Size, ExtConfigs::TreeViewCameo_Size, ILC_COLOR24 | ILC_MASK, 128, 128);
         HBITMAP hBmp = (HBITMAP)LoadImage(static_cast<HINSTANCE>(FA2sp::hInstance), MAKEINTRESOURCE(1002),
             IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
         CBitmap cBitmap;
@@ -528,7 +517,7 @@ void CViewObjectsExt::Redraw()
     }
 
     AddedItemCount = 0;
-    for (auto root : ExtNodes)
+    for (auto& root : ExtNodes)
         root = NULL;
     this->GetTreeCtrl().DeleteAllItems();
 
@@ -560,12 +549,20 @@ void CViewObjectsExt::Redraw()
         HTREEITEM hItem = this->GetTreeCtrl().GetRootItem();
         while (hItem)
         {
-            UpdateTreeIconsForSubtree(hItem);
+            PropagateFirstNonZeroIcon(hItem);
             hItem = this->GetTreeCtrl().GetNextSiblingItem(hItem);
         }
     }
 
-    Logger::Raw("[CViewObjectsExt] Redraw TreeView_ViewObjects done. %d labels loaded.\n", AddedItemCount);
+    g_ThumbnailIndices.clear();
+    if (redraw)
+    {
+        ::SendMessage(hTree, WM_SETREDRAW, TRUE, 0);
+        ::InvalidateRect(hTree, nullptr, TRUE);
+    }
+    const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
+    Logger::Raw("[CViewObjectsExt] Redraw TreeView_ViewObjects done. %d labels loaded. %.2f ms.\n",
+        AddedItemCount, elapsed.count());
 
     // must be here to load after tile view refresh
     if (CTerrainGenerator::GetHandle())
@@ -1631,7 +1628,8 @@ struct InsertStringInfo
 
 static void SortStringInfo(std::vector<InsertStringInfo>& stringList)
 {
-    std::sort(stringList.begin(), stringList.end(),
+    // Preserve registration order for objects with the same category path.
+    std::stable_sort(stringList.begin(), stringList.end(),
         [](const InsertStringInfo& a, const InsertStringInfo& b)
         {
             size_t maxLen = std::max(a.layers.size(), b.layers.size());
@@ -2735,26 +2733,19 @@ void CViewObjectsExt::Redraw_Overlay()
     InsertingOverlay = 205;
     InsertingOverlayData = 1;
     this->InsertTranslatedString("SmallConcreteBridgeObList", 60503, hTemp);
-
-    std::vector<int> addedBridgeOverlays;
-    DWORD extraBridgeItemId = 60504;
-    for (int extraIdx : BridgeExt::GetBridgeOverlays())
+    for (int i = 0; i < CMapDataExt::ExtraBridgeSets.size(); ++i)
     {
-        if (extraIdx == 24 || extraIdx == 74 || extraIdx == 237 || extraIdx == 205) continue;
-        if (std::find(addedBridgeOverlays.begin(), addedBridgeOverlays.end(), extraIdx) != addedBridgeOverlays.end()) continue;
-        addedBridgeOverlays.push_back(extraIdx);
-        BridgeExt::RegisterItem(extraBridgeItemId, extraIdx, 0);
-        this->InsertTranslatedString(BridgeExt::GetOverlayName(extraIdx), extraBridgeItemId++, hTemp);
-    }
-    for (int extraIdx : BridgeExt::GetWoodBridgeOverlays())
-    {
-        if (extraIdx == 24 || extraIdx == 74 || extraIdx == 237 || extraIdx == 205) continue;
-        if (std::find(addedBridgeOverlays.begin(), addedBridgeOverlays.end(), extraIdx) != addedBridgeOverlays.end()) continue;
-        addedBridgeOverlays.push_back(extraIdx);
-        BridgeExt::RegisterItem(extraBridgeItemId, extraIdx, 0);
-        this->InsertTranslatedString(BridgeExt::GetOverlayName(extraIdx), extraBridgeItemId++, hTemp);
-    }
+        const auto& bridge = CMapDataExt::ExtraBridgeSets[i];
+        if (!ExtConfigs::ExtOverlays && CMapDataExt::NewINIFormat < 5
+            && (bridge.OverlayX >= 0xFF || bridge.OverlayY >= 0xFF))
+            continue;
 
+        FString name = bridge.Name;
+        Translations::GetTranslationItem(name, name);
+        InsertingOverlay = bridge.OverlayY;
+        InsertingOverlayData = 0;
+        this->InsertString(name, Const_ExtraBridge + i, hTemp);
+    }
     InsertingOverlay = -1;
 
     // Walls
@@ -3026,6 +3017,9 @@ void CViewObjectsExt::Redraw_PlayerLocation()
             FA2sp::Buffer.Format("Player %d", i);
             this->InsertString(FA2sp::Buffer, 23 + i, hPlayerLocation);
         }
+
+        if (ExtConfigs::Vera20kPlayerLocations)
+            this->InsertTranslatedString("StartpointsMore", Const_MorePlayerLocations, hPlayerLocation);
     }
 }
 
@@ -3548,7 +3542,9 @@ void CViewObjectsExt::SetWpTagColor(int X, int Y, bool isWp)
     {
         if (cell->Waypoint > -1)
         {
-            auto id = CINIExt::CurrentDocument->GetKeyAt("Waypoints", cell->Waypoint);
+            const auto* obj = MapObjects::Objects(MapObjects::Kind::Waypoint).At(cell->Waypoint);
+            if (!obj) return;
+            const ppmfc::CString id = obj->Key.c_str();
             if (!id.IsEmpty())
             {
                 CMapDataExt::CustomWaypointColors[id] = color;
@@ -3566,7 +3562,9 @@ void CViewObjectsExt::SetWpTagColor(int X, int Y, bool isWp)
     {
         if (cell->CellTag > -1)
         {
-            auto id = CINIExt::CurrentDocument->GetStringAt("CellTags", cell->CellTag);
+            const auto* obj = MapObjects::Objects(MapObjects::Kind::CellTag).At(cell->CellTag);
+            if (!obj) return;
+            const ppmfc::CString id = obj->Tag.c_str();
             if (!id.IsEmpty())
             {
                 CMapDataExt::CustomCelltagColors[id] = color;
@@ -3590,7 +3588,9 @@ void CViewObjectsExt::RemoveWpTagColor(int X, int Y, bool isWp)
     {
         if (cell->Waypoint > -1)
         {
-            auto id = CINIExt::CurrentDocument->GetKeyAt("Waypoints", cell->Waypoint);
+            const auto* obj = MapObjects::Objects(MapObjects::Kind::Waypoint).At(cell->Waypoint);
+            if (!obj) return;
+            const ppmfc::CString id = obj->Key.c_str();
             CMapDataExt::CustomWaypointColors.erase(id);
             ppmfc::CString key = "Wp";
             key += id;
@@ -3602,7 +3602,9 @@ void CViewObjectsExt::RemoveWpTagColor(int X, int Y, bool isWp)
     {
         if (cell->CellTag > -1)
         {
-            auto id = CINIExt::CurrentDocument->GetStringAt("CellTags", cell->CellTag);
+            const auto* obj = MapObjects::Objects(MapObjects::Kind::CellTag).At(cell->CellTag);
+            if (!obj) return;
+            const ppmfc::CString id = obj->Tag.c_str();
             CMapDataExt::CustomCelltagColors.erase(id);
             ppmfc::CString key = "Tag";
             key += id;
@@ -3639,38 +3641,24 @@ void CViewObjectsExt::DeleteTube(int X, int Y)
 void CViewObjectsExt::DeleteCelltag(int X, int Y)
 {
     auto pIsoView = CIsoViewExt::GetExtension();
-    auto pSection = CINIExt::CurrentDocument->GetSection("CellTags");
-    if (!pSection)
-        return;
-
-    std::vector<ppmfc::CString> keys;
+    auto& tags = MapObjects::Objects(MapObjects::Kind::CellTag);
+    bool changed = false;
     for (int gx = X - pIsoView->BrushSizeX / 2; gx <= X + pIsoView->BrushSizeX / 2; gx++)
     {
         for (int gy = Y - pIsoView->BrushSizeY / 2; gy <= Y + pIsoView->BrushSizeY / 2; gy++)
         {
-            if (!CMapDataExt::IsCoordInFullMap(gx, gy))
+            if (!CMapDataExt::IsCoordInFullMap(gx, gy) || !MapFormat::CanPackCell(gx, gy))
                 continue;
 
             int nIndex = CMapData::Instance->GetCoordIndex(gx, gy);
             const auto& CellData = CMapData::Instance->CellDatas[nIndex];
 
-            if (CellData.CellTag != -1)
-            {
-                if (auto pKey = pSection->GetKeyAt(CellData.CellTag))
-                {
-                    keys.push_back(*pKey);
-                }
-            }
+            changed |= tags.Remove(CellData.CellTag);
         }
     }
 
-    if (!keys.empty())
+    if (changed)
     {
-        for (auto& key : keys)
-        {
-            CINIExt::CurrentDocument->DeleteKey(pSection, key);
-        }
-        CMapData::Instance->UpdateFieldCelltagData(FALSE);
         ::RedrawWindow(CFinalSunDlg::Instance->MyViewFrame.pIsoView->m_hWnd, 0, 0, RDW_UPDATENOW | RDW_INVALIDATE);
     }
 }
@@ -3768,244 +3756,115 @@ void CViewObjectsExt::MoveBaseNode(int X, int Y)
     }
 }
 
+namespace
+{
+    using namespace MapObjects;
+    constexpr int AllTechnos = ObjectRecord::Building | ObjectRecord::Unit |
+        ObjectRecord::Infantry | ObjectRecord::Aircraft;
+
+    void RecordBrush(int flags)
+    {
+        if (!flags) return;
+        auto& record = ObjectRecord::ObjectRecord_HoldingPtr;
+        if (!record) record = CMapDataExt::MakeObjectRecord(flags, true);
+        else record->appendRecord(flags);
+    }
+
+    void RedrawBrush()
+    {
+        ::RedrawWindow(CIsoView::GetInstance()->m_hWnd, nullptr, nullptr, RDW_UPDATENOW | RDW_INVALIDATE);
+    }
+
+    enum class BrushMode { Owner, Property, Tag, DropTag };
+
+    LayerSelection BrushTargets(int x, int y, int mask, BrushMode mode)
+    {
+        const auto* view = CIsoViewExt::GetExtension();
+        const int width = mode == BrushMode::DropTag ? 1 : view->BrushSizeX;
+        const int height = mode == BrushMode::DropTag ? 1 : view->BrushSizeY;
+        const auto tag = mode == BrushMode::Tag || mode == BrushMode::DropTag;
+        LayerSelection selected;
+        if (BrushLayers(width, height) == Layers::Top)
+        {
+            if (!tag || CMapData::Instance->IsCoordInMap(x, y)) selected.Add(PickTechno(x, y, mask));
+            return selected;
+        }
+
+        const BrushBounds area(x, y, width, height);
+        for (int gx = area.Left; gx < area.Right; ++gx)
+        {
+            for (int gy = area.Top; gy < area.Bottom; ++gy)
+            {
+                if (!CMapDataExt::IsCoordInFullMap(gx, gy)) continue;
+                if (tag && !CMapData::Instance->IsCoordInMap(gx, gy)) continue;
+                const auto layers = CellLayers::At(gx, gy);
+                for (Kind kind : {Kind::Infantry, Kind::Building, Kind::Unit, Kind::Aircraft})
+                    if (mask & HistoryFlags[Index(kind)]) selected.Add(layers, kind, Layers::All);
+            }
+        }
+        return selected;
+    }
+}
+
 void CViewObjectsExt::ApplyInfantrySubCell(int X, int Y)
 {
-    int nIndex = CMapData::Instance->GetCoordIndex(X, Y);
-    auto& CellData = CMapData::Instance->CellDatas[nIndex];
-
-    CInfantryData data0;
-    CInfantryData data1;
-    CInfantryData data2;
-    std::vector<CInfantryData> datas;
-    std::vector<int> order;
-    data0.SubCell = "-1";
-    data1.SubCell = "-1";
-    data2.SubCell = "-1";
-    int infCount = 0;
-    if (CellData.Infantry[0] != -1)
+    using namespace MapObjects;
+    auto& pool = Objects(Kind::Infantry);
+    const auto* view = CIsoViewExt::GetExtension();
+    const Layers scope = BrushLayers(view->BrushSizeX, view->BrushSizeY);
+    const int type = CIsoView::CurrentCommand->Type;
+    const BrushBounds brush(X, Y, view->BrushSizeX, view->BrushSizeY);
+    for (int gx = brush.Left; gx < brush.Right; ++gx)
     {
-        CMapData::Instance->GetInfantryData(CellData.Infantry[0], data0);
-        CMapData::Instance->DeleteInfantryData(CellData.Infantry[0]);
-        infCount++;
-    }
-    if (CellData.Infantry[1] != -1)
-    {
-        CMapData::Instance->GetInfantryData(CellData.Infantry[1], data1);
-        CMapData::Instance->DeleteInfantryData(CellData.Infantry[1]);
-        infCount++;
-    }
-    if (CellData.Infantry[2] != -1)
-    {
-        CMapData::Instance->GetInfantryData(CellData.Infantry[2], data2);
-        CMapData::Instance->DeleteInfantryData(CellData.Infantry[2]);
-        infCount++;
-    }
-    datas.push_back(data0);
-    datas.push_back(data1);
-    datas.push_back(data2);
-
-    auto ApplyValue = [&]()
+        for (int gy = brush.Top; gy < brush.Bottom; ++gy)
         {
-            int i = 0;
-            for (int j = 0; j < 3; j++)
+            if (!CMapDataExt::IsCoordInFullMap(gx, gy)) continue;
+            const auto& cell = *CMapData::Instance->GetCellAt(gx, gy);
+            // Compute the permutation before the first move exposes another infantry.
+            int dest[] = {2, 3, type == i3_4_2 ? 4 : 1};
+            if (type == changeOrder)
             {
-                if (datas[j].SubCell == "-1")
-                    continue;
-                for (int k = 0; k < 3; k++)
-                {
-                    int subcell = atoi(datas[j].SubCell);
-                    if (subcell == 0)
-                        subcell = 1;
-                    if (CIsoView::CurrentCommand->Type == i3_1_2)
-                        if (subcell == 4)
-                            subcell = 1;
-                    if (CIsoView::CurrentCommand->Type == i3_4_2)
-                        if (subcell == 1)
-                            subcell = 4;
-                    if (order[k] == subcell)
+                int left = -1, right = -1;
+                for (int sub = 0; sub < 3; ++sub)
+                    if (cell.Infantry[sub] >= 0)
                     {
-                        datas[j].SubCell = std::to_string(order[k + 1]).c_str();
-                        CMapData::Instance->SetInfantryData(&datas[j], nullptr, nullptr, 0, -1);
-                        i++;
-                        break;
+                        left = right;
+                        right = sub;
                     }
-                }
+                if (left < 0) continue;
+                std::fill_n(dest, 3, -1);
+                dest[left] = pool.At(cell.Infantry[right])->SubCell;
+                dest[right] = pool.At(cell.Infantry[left])->SubCell;
             }
-        };
+            else if (type != i3_4_2 && type != i3_1_2) continue;
 
-    if (CIsoView::CurrentCommand->Type == i3_1_2)
-    {
-        order.push_back(3);
-        order.push_back(1);
-        order.push_back(2);
-        order.push_back(3);
-        ApplyValue();
+            LayerSelection selected;
+            selected.Add(CellLayers::At(gx, gy), Kind::Infantry, scope);
+            RecordBrush(selected.Flags());
+            selected.Apply([&](Kind, const MapObjects::Object& obj) {
+                const int sub = InfantrySlot(obj.SubCell);
+                if (sub < 0 || dest[sub] < 0) return;
+                auto edit = pool.Editable(obj);
+                edit.SubCell = dest[sub];
+                pool.Edit(obj.Id, edit);
+            });
+        }
     }
-
-    if (CIsoView::CurrentCommand->Type == i3_4_2)
-    {
-        order.push_back(3);
-        order.push_back(4);
-        order.push_back(2);
-        order.push_back(3);
-        ApplyValue();
-    }
-    if (CIsoView::CurrentCommand->Type == changeOrder)
-    {
-        int count = 0;
-        for (int j = 0; j < 3; j++)
-        {
-            if (datas[j].SubCell != "-1")
-                count++;
-        }
-        if (count == 1)
-        {
-            for (int j = 0; j < 3; j++)
-            {
-                if (datas[j].SubCell != "-1")
-                    CMapData::Instance->SetInfantryData(&datas[j], nullptr, nullptr, 0, -1);
-            }
-        }
-        else if (count == 2)
-        {
-            if (datas[0].SubCell == "-1")
-            {
-                auto& temp = datas[1].SubCell;
-                datas[1].SubCell = datas[2].SubCell;
-                datas[2].SubCell = temp;
-
-                CMapData::Instance->SetInfantryData(&datas[1], nullptr, nullptr, 0, -1);
-                CMapData::Instance->SetInfantryData(&datas[2], nullptr, nullptr, 0, -1);
-            }
-            else if (datas[1].SubCell == "-1")
-            {
-                auto& temp = datas[0].SubCell;
-                datas[0].SubCell = datas[2].SubCell;
-                datas[2].SubCell = temp;
-
-                CMapData::Instance->SetInfantryData(&datas[0], nullptr, nullptr, 0, -1);
-                CMapData::Instance->SetInfantryData(&datas[2], nullptr, nullptr, 0, -1);
-            }
-            else if (datas[2].SubCell == "-1")
-            {
-                auto& temp = datas[0].SubCell;
-                datas[0].SubCell = datas[1].SubCell;
-                datas[1].SubCell = temp;
-
-                CMapData::Instance->SetInfantryData(&datas[0], nullptr, nullptr, 0, -1);
-                CMapData::Instance->SetInfantryData(&datas[1], nullptr, nullptr, 0, -1);
-            }
-        }
-        else if (count == 3)
-        {
-            auto& temp = datas[1].SubCell;
-            datas[1].SubCell = datas[2].SubCell;
-            datas[2].SubCell = temp;
-
-            CMapData::Instance->SetInfantryData(&datas[0], nullptr, nullptr, 0, -1);
-            CMapData::Instance->SetInfantryData(&datas[1], nullptr, nullptr, 0, -1);
-            CMapData::Instance->SetInfantryData(&datas[2], nullptr, nullptr, 0, -1);
-        }
-
-    }
-
-
-    ::RedrawWindow(CFinalSunDlg::Instance->MyViewFrame.pIsoView->m_hWnd, 0, 0, RDW_UPDATENOW | RDW_INVALIDATE);
+    RedrawBrush();
 }
 
 void CViewObjectsExt::ApplyChangeOwner(int X, int Y)
 {
-    auto makeOrAppendRecord = [](int recordType)
-        {
-            if (!ObjectRecord::ObjectRecord_HoldingPtr)
-                ObjectRecord::ObjectRecord_HoldingPtr = CMapDataExt::MakeObjectRecord(recordType, true);
-            else
-                ObjectRecord::ObjectRecord_HoldingPtr->appendRecord(recordType);
-        };
-
-    auto pIsoView = (CIsoViewExt*)CIsoView::GetInstance();
-    auto pMap = CMapDataExt::GetExtension();
-
-    // infantry subcell case
-    if (ExtConfigs::InfantrySubCell_Edit &&
-        pIsoView->BrushSizeX == 1 && pIsoView->BrushSizeY == 1)
-    {
-        int idx = CIsoViewExt::GetSelectedSubcellInfantryIdx(X, Y);
-        if (idx != -1)
-        {
-            makeOrAppendRecord(ObjectRecord::RecordType::Infantry);
-            CInfantryData infantry;
-            CMapData::Instance->GetInfantryData(idx, infantry);
-            CMapData::Instance->DeleteInfantryData(idx);
-            infantry.House = CIsoView::CurrentCommand->ObjectID;
-            CMapData::Instance->SetInfantryData(&infantry, nullptr, nullptr, 0, -1);
-            ::RedrawWindow(CFinalSunDlg::Instance->MyViewFrame.pIsoView->m_hWnd, 0, 0, RDW_UPDATENOW | RDW_INVALIDATE);
-            return;
-        }
-    }
-
-    bool changed = false;
-    for (int gx = X - pIsoView->BrushSizeX / 2; gx <= X + pIsoView->BrushSizeX / 2; gx++)
-    {
-        for (int gy = Y - pIsoView->BrushSizeY / 2; gy <= Y + pIsoView->BrushSizeY / 2; gy++)
-        {
-            if (!CMapDataExt::IsCoordInFullMap(gx, gy))
-                continue;
-
-            int nIndex = CMapData::Instance->GetCoordIndex(gx, gy);
-            const auto& CellData = CMapData::Instance->CellDatas[nIndex];
-
-            if (CellData.Structure != -1)
-            {
-                TempValueHolder<bool> skipCheck(CMapDataExt::SkipBuildingOverlappingCheck, true);
-                makeOrAppendRecord(ObjectRecord::RecordType::Building);
-                CBuildingData structure;
-                pMap->GetBuildingData(CellData.Structure, structure);
-                pMap->DeleteBuildingData(CellData.Structure);
-                structure.House = CIsoView::CurrentCommand->ObjectID;
-                pMap->SetBuildingData(&structure, nullptr, nullptr, 0, "");
-                changed = true;
-            }
-
-            for (int z = 0; z < 3; ++z)
-            {
-                if (CellData.Infantry[z] != -1)
-                {
-                    makeOrAppendRecord(ObjectRecord::RecordType::Infantry);
-                    CInfantryData infantry;
-                    CMapData::Instance->GetInfantryData(CellData.Infantry[z], infantry);
-                    CMapData::Instance->DeleteInfantryData(CellData.Infantry[z]);
-                    infantry.House = CIsoView::CurrentCommand->ObjectID;
-                    CMapData::Instance->SetInfantryData(&infantry, nullptr, nullptr, 0, -1);
-                    changed = true;
-                }
-            }
-
-            if (CellData.Unit != -1)
-            {
-                makeOrAppendRecord(ObjectRecord::RecordType::Unit);
-                CUnitData unit;
-                pMap->GetUnitData(CellData.Unit, unit);
-                pMap->DeleteUnitData(CellData.Unit);
-                unit.House = CIsoView::CurrentCommand->ObjectID;
-                pMap->SetUnitData(&unit, nullptr, nullptr, 0, "");
-                changed = true;
-            }
-
-            if (CellData.Aircraft != -1)
-            {
-                makeOrAppendRecord(ObjectRecord::RecordType::Aircraft);
-                CAircraftData air;
-                pMap->GetAircraftData(CellData.Aircraft, air);
-                pMap->DeleteAircraftData(CellData.Aircraft);
-                air.House = CIsoView::CurrentCommand->ObjectID;
-                pMap->SetAircraftData(&air, nullptr, nullptr, 0, "");
-                changed = true;
-            }
-        }
-    }
-    if (changed)
-        ::RedrawWindow(CFinalSunDlg::Instance->MyViewFrame.pIsoView->m_hWnd, 0, 0, RDW_UPDATENOW | RDW_INVALIDATE);
+    using namespace MapObjects;
+    const auto targets = BrushTargets(X, Y, AllTechnos, BrushMode::Owner);
+    RecordBrush(targets.Flags());
+    targets.Apply([](Kind kind, const MapObjects::Object& obj) {
+        auto& pool = Objects(kind);
+        auto edit = pool.Editable(obj);
+        edit.House = CIsoView::CurrentCommand->ObjectID;
+        pool.Edit(obj.Id, edit);
+    });
+    if (targets.Flags()) RedrawBrush();
 }
 
 void CViewObjectsExt::ApplyDragFacing(int X, int Y)
@@ -4017,37 +3876,22 @@ void CViewObjectsExt::ApplyDragFacing(int X, int Y)
     MapCoord point = { X,Y };
 
     //order: inf unit air str
-    if (m_type == 0)
+    if (m_type == 0 || m_type == 2 || m_type == 3)
     {
-        auto& data = CMapDataExt::GetInfantryDataFromMap(m_id);
-        ppmfc::CString oldFacing = data.Facing;
-        auto oldMapCoord = MapCoord{ atoi(data.X), atoi(data.Y) };
-        data.Facing = CMapDataExt::GetFacing(oldMapCoord, point, data.Facing, ExtConfigs::ExtFacings_Drag ? 32 : 8);
+        const auto kind = m_type == 0 ? MapObjects::Kind::Infantry :
+            m_type == 2 ? MapObjects::Kind::Aircraft : MapObjects::Kind::Unit;
+        const auto* obj = MapObjects::Objects(kind).At(m_id);
+        if (!obj) return;
+        const int facing = atoi(CMapDataExt::GetFacing({obj->X, obj->Y}, point,
+            STDHelpers::IntToString(obj->Facing), ExtConfigs::ExtFacings_Drag ? 32 : 8));
+        MapObjects::ChangeFacingPreview(kind, m_id, facing);
         ::RedrawWindow(CFinalSunDlg::Instance->MyViewFrame.pIsoView->m_hWnd, 0, 0, RDW_UPDATENOW | RDW_INVALIDATE);
-        data.Facing = oldFacing;
-    }
-    else if (m_type == 3)
-    {
-        auto& data = CMapDataExt::GetUnitDadaFsFromMap(m_id);
-        FString oldFacing = data.Facing;
-        auto oldMapCoord = MapCoord{ atoi(data.X), atoi(data.Y) };
-        data.Facing = CMapDataExt::GetFacing(oldMapCoord, point, data.Facing, ExtConfigs::ExtFacings_Drag ? 32 : 8);
-        ::RedrawWindow(CFinalSunDlg::Instance->MyViewFrame.pIsoView->m_hWnd, 0, 0, RDW_UPDATENOW | RDW_INVALIDATE);
-        data.Facing = oldFacing;
-    }
-    else if (m_type == 2)
-    {
-        auto& data = CMapDataExt::GetAircraftDataFsFromMap(m_id);
-        FString oldFacing = data.Facing;
-        auto oldMapCoord = MapCoord{ atoi(data.X), atoi(data.Y) };
-        data.Facing = CMapDataExt::GetFacing(oldMapCoord, point, data.Facing, ExtConfigs::ExtFacings_Drag ? 32 : 8);
-        ::RedrawWindow(CFinalSunDlg::Instance->MyViewFrame.pIsoView->m_hWnd, 0, 0, RDW_UPDATENOW | RDW_INVALIDATE);
-        data.Facing = oldFacing;
+        MapObjects::ClearFacingPreview();
     }
     else if (m_type == 1)
     {
-        int iniIndex = CMapDataExt::StructureIndexMap[m_id];
-        auto& renderData = CMapDataExt::BuildingRenderDatasFix[iniIndex];
+        if (!MapObjects::Objects(MapObjects::Kind::Building).At(m_id)) return;
+        auto& renderData = CMapDataExt::BuildingRenderDatasFix[m_id];
         auto oldMapCoord = MapCoord{ renderData.X, renderData.Y };
         short oldFacing = renderData.Facing;
         renderData.Facing = atoi(CMapDataExt::GetFacing(oldMapCoord, point, STDHelpers::IntToString(oldFacing), ExtConfigs::ExtFacings_Drag ? 32 : 8));
@@ -4058,186 +3902,48 @@ void CViewObjectsExt::ApplyDragFacing(int X, int Y)
 
 void CViewObjectsExt::ApplyTag(int X, int Y, FString tag)
 {
-    if (CMapData::Instance->IsCoordInMap(X, Y))
-    {
-        int pos = CMapData::Instance->GetCoordIndex(X, Y);
-        auto cell = CMapData::Instance->GetCellAt(pos);
-        auto& cellExt = CMapDataExt::CellDataExts[pos];
-        if (tag != "" && tag != "<none>")
-        {
-            if (cell->Structure > -1)
-            {
-                TempValueHolder<bool> skipCheck(CMapDataExt::SkipBuildingOverlappingCheck, true);
-                CMapDataExt::MakeObjectRecord(ObjectRecord::RecordType::Building, true);
-                CBuildingData data;
-                CMapData::Instance->GetBuildingData(cell->Structure, data);
-
-                data.Tag = tag;
-
-                CIsoViewExt::DrawPropertyBrushMark = true;
-                CIsoViewExt::DrawEditedMarks.push_back(
-                    EditedMarks{ (short)atoi(data.X), (short)atoi(data.Y) });
-
-                CMapData::Instance->DeleteBuildingData(cell->Structure);
-                CMapData::Instance->SetBuildingData(&data, nullptr, nullptr, 0, "");
-            }
-
-            if (cell->Unit > -1)
-            {
-                CMapDataExt::MakeObjectRecord(ObjectRecord::RecordType::Unit, true);
-                CUnitData data;
-                CMapData::Instance->GetUnitData(cell->Unit, data);
-
-                data.Tag = tag;
-
-                CIsoViewExt::DrawPropertyBrushMark = true;
-                CIsoViewExt::DrawEditedMarks.push_back(
-                    EditedMarks{ (short)atoi(data.X), (short)atoi(data.Y) });
-
-                CMapData::Instance->DeleteUnitData(cell->Unit);
-                CMapData::Instance->SetUnitData(&data, nullptr, nullptr, 0, "");
-            }
-
-            if (cell->Aircraft > -1)
-            {
-                CMapDataExt::MakeObjectRecord(ObjectRecord::RecordType::Aircraft, true);
-                CAircraftData data;
-                CMapData::Instance->GetAircraftData(cell->Aircraft, data);
-
-                data.Tag = tag;
-
-                CIsoViewExt::DrawPropertyBrushMark = true;
-                CIsoViewExt::DrawEditedMarks.push_back(
-                    EditedMarks{ (short)atoi(data.X), (short)atoi(data.Y) });
-
-                CMapData::Instance->DeleteAircraftData(cell->Aircraft);
-                CMapData::Instance->SetAircraftData(&data, nullptr, nullptr, 0, "");
-            }
-
-            int infantry = CMapDataExt::GetInfantryAt(pos);
-            if (infantry > -1)
-            {
-                if (ExtConfigs::InfantrySubCell_Edit)
-                {
-                    infantry = CIsoViewExt::GetSelectedSubcellInfantryIdx(X, Y);
-                }
-                if (infantry > -1)
-                {
-                    CMapDataExt::MakeObjectRecord(ObjectRecord::RecordType::Infantry, true);
-                    CInfantryData data;
-                    CMapData::Instance->GetInfantryData(infantry, data);
-
-                    data.Tag = tag;
-
-                    CIsoViewExt::DrawPropertyBrushMark = true;
-                    CIsoViewExt::DrawEditedMarks.push_back(
-                        EditedMarks{ (short)atoi(data.X), (short)atoi(data.Y), (short)atoi(data.SubCell) });
-
-                    CMapData::Instance->DeleteInfantryData(infantry);
-                    CMapData::Instance->SetInfantryData(&data, nullptr, nullptr, 0, -1);
-                }
-            }
-
-            ::RedrawWindow(CFinalSunDlg::Instance->MyViewFrame.pIsoView->m_hWnd, 0, 0, RDW_UPDATENOW | RDW_INVALIDATE);
-        }
-    }
+    using namespace MapObjects;
+    if (tag.empty() || tag == "<none>") return;
+    const auto targets = BrushTargets(X, Y, AllTechnos,
+        CIsoView::CurrentCommand->Command == 0x25 ? BrushMode::Tag : BrushMode::DropTag);
+    RecordBrush(targets.Flags());
+    targets.Apply([&](Kind kind, const MapObjects::Object& obj) {
+        auto& pool = Objects(kind);
+        auto edit = pool.Editable(obj);
+        edit.Tag = tag;
+        CIsoViewExt::DrawPropertyBrushMark = true;
+        CIsoViewExt::DrawEditedMarks.push_back({short(obj.X), short(obj.Y), short(obj.SubCell)});
+        pool.Edit(obj.Id, edit);
+    });
+    if (targets.Flags()) RedrawBrush();
 }
 
 void CViewObjectsExt::ApplyPropertyBrush(int X, int Y)
 {
-    auto pIsoView = (CIsoViewExt*)CIsoView::GetInstance();
-
-    // infantry subcell case
-    if (ExtConfigs::InfantrySubCell_Edit &&
-        CIsoView::CurrentCommand->Type == Set_Infantry &&
-        pIsoView->BrushSizeX == 1 && pIsoView->BrushSizeY == 1)
-    {
-        int idx = CIsoViewExt::GetSelectedSubcellInfantryIdx(X, Y);
-        if (idx != -1)
+    using namespace MapObjects;
+    const int type = CIsoView::CurrentCommand->Type;
+    constexpr int masks[] = {ObjectRecord::Building, ObjectRecord::Infantry,
+        ObjectRecord::Unit, ObjectRecord::Aircraft, AllTechnos};
+    if (type < 0 || type > Set_Count) return;
+    const auto targets = BrushTargets(X, Y, masks[type], BrushMode::Property);
+    targets.Apply([&](Kind kind, const MapObjects::Object& obj) {
+        const int slot = obj.Id.Slot;
+        switch (kind)
         {
-            ApplyPropertyBrush_Infantry(idx);
-            ::RedrawWindow(CFinalSunDlg::Instance->MyViewFrame.pIsoView->m_hWnd, 0, 0, RDW_UPDATENOW | RDW_INVALIDATE);
+        case Kind::Building: ApplyPropertyBrush_Building(slot, type == Set_Count); break;
+        case Kind::Infantry: ApplyPropertyBrush_Infantry(slot, type == Set_Count); break;
+        case Kind::Unit: ApplyPropertyBrush_Vehicle(slot, type == Set_Count); break;
+        case Kind::Aircraft: ApplyPropertyBrush_Aircraft(slot, type == Set_Count); break;
+        default: break;
         }
-        return;
-    }
-    if (ExtConfigs::InfantrySubCell_Edit &&
-        CIsoView::CurrentCommand->Type == Set_Count &&
-        pIsoView->BrushSizeX == 1 && pIsoView->BrushSizeY == 1)
-    {
-        auto pCell = CMapData::Instance->GetCellAt(X, Y);
-        if (pCell->Unit == -1 && pCell->Aircraft == -1 && pCell->Structure == -1)
-        {
-            int idx = CIsoViewExt::GetSelectedSubcellInfantryIdx(X, Y);
-            if (idx != -1)
-            {
-                ApplyPropertyBrush_Infantry(idx, true);
-                ::RedrawWindow(CFinalSunDlg::Instance->MyViewFrame.pIsoView->m_hWnd, 0, 0, RDW_UPDATENOW | RDW_INVALIDATE);
-            }
-            return;
-        }
-    }
-
-    for (int gx = X - pIsoView->BrushSizeX / 2; gx <= X + pIsoView->BrushSizeX / 2; gx++)
-    {
-        for (int gy = Y - pIsoView->BrushSizeY / 2; gy <= Y + pIsoView->BrushSizeY / 2; gy++)
-        {
-            if (!CMapDataExt::IsCoordInFullMap(gx, gy))
-                continue;
-
-            int nIndex = CMapData::Instance->GetCoordIndex(gx, gy);
-            const auto& CellData = CMapData::Instance->CellDatas[nIndex];
-
-            if (CIsoView::CurrentCommand->Type == Set_Building)
-            {
-                if (CellData.Structure != -1)
-                    ApplyPropertyBrush_Building(CellData.Structure);
-            }
-            else if (CIsoView::CurrentCommand->Type == Set_Infantry)
-            {
-                if (CellData.Infantry[0] != -1)
-                    ApplyPropertyBrush_Infantry(CellData.Infantry[0]);
-                if (CellData.Infantry[1] != -1)
-                    ApplyPropertyBrush_Infantry(CellData.Infantry[1]);
-                if (CellData.Infantry[2] != -1)
-                    ApplyPropertyBrush_Infantry(CellData.Infantry[2]);
-            }
-            else if (CIsoView::CurrentCommand->Type == Set_Vehicle)
-            {
-                if (CellData.Unit != -1)
-                    ApplyPropertyBrush_Vehicle(CellData.Unit);
-            }
-            else if (CIsoView::CurrentCommand->Type == Set_Aircraft)
-            {
-                if (CellData.Aircraft != -1)
-                    ApplyPropertyBrush_Aircraft(CellData.Aircraft);
-            }
-            else if (CIsoView::CurrentCommand->Type == Set_Count)
-            {
-                if (CellData.Structure != -1)
-                    ApplyPropertyBrush_Building(CellData.Structure, true);
-                if (CellData.Infantry[0] != -1)
-                    ApplyPropertyBrush_Infantry(CellData.Infantry[0], true);
-                if (CellData.Infantry[1] != -1)
-                    ApplyPropertyBrush_Infantry(CellData.Infantry[1], true);
-                if (CellData.Infantry[2] != -1)
-                    ApplyPropertyBrush_Infantry(CellData.Infantry[2], true);
-                if (CellData.Unit != -1)
-                    ApplyPropertyBrush_Vehicle(CellData.Unit, true);
-                if (CellData.Aircraft != -1)
-                    ApplyPropertyBrush_Aircraft(CellData.Aircraft, true);
-            }
-        }
-    }  
-    ::RedrawWindow(CFinalSunDlg::Instance->MyViewFrame.pIsoView->m_hWnd, 0, 0, RDW_UPDATENOW | RDW_INVALIDATE);
+    });
+    RedrawBrush();
 }
 
 void CViewObjectsExt::ApplyPropertyBrush_Building(int nIndex, bool useTechnoDlg)
 {
     TempValueHolder<bool> skipCheck(CMapDataExt::SkipBuildingOverlappingCheck, true);
-    if (!ObjectRecord::ObjectRecord_HoldingPtr)
-        ObjectRecord::ObjectRecord_HoldingPtr = CMapDataExt::MakeObjectRecord(ObjectRecord::RecordType::Building, true);
-    else
-        ObjectRecord::ObjectRecord_HoldingPtr->appendRecord(ObjectRecord::RecordType::Building);
+    RecordBrush(ObjectRecord::RecordType::Building);
     CBuildingData data;
     CMapData::Instance->GetBuildingData(nIndex, data);
 
@@ -4250,16 +3956,12 @@ void CViewObjectsExt::ApplyPropertyBrush_Building(int nIndex, bool useTechnoDlg)
     else
         ApplyPropertyBrush_Building(data);
 
-    CMapData::Instance->DeleteBuildingData(nIndex);
-    CMapData::Instance->SetBuildingData(&data, nullptr, nullptr, 0, "");
+    MapObjects::Edit(MapObjects::Kind::Building, nIndex, data);
 }
 
 void CViewObjectsExt::ApplyPropertyBrush_Infantry(int nIndex, bool useTechnoDlg)
 {
-    if (!ObjectRecord::ObjectRecord_HoldingPtr)
-        ObjectRecord::ObjectRecord_HoldingPtr = CMapDataExt::MakeObjectRecord(ObjectRecord::RecordType::Infantry, true);
-    else
-        ObjectRecord::ObjectRecord_HoldingPtr->appendRecord(ObjectRecord::RecordType::Infantry);
+    RecordBrush(ObjectRecord::RecordType::Infantry);
     CInfantryData data;
     CMapData::Instance->GetInfantryData(nIndex, data);
 
@@ -4272,16 +3974,12 @@ void CViewObjectsExt::ApplyPropertyBrush_Infantry(int nIndex, bool useTechnoDlg)
     else
         ApplyPropertyBrush_Infantry(data);
 
-    CMapData::Instance->DeleteInfantryData(nIndex);
-    CMapData::Instance->SetInfantryData(&data, nullptr, nullptr, 0, -1);
+    MapObjects::Edit(MapObjects::Kind::Infantry, nIndex, data);
 }
 
 void CViewObjectsExt::ApplyPropertyBrush_Aircraft(int nIndex, bool useTechnoDlg)
 {
-    if (!ObjectRecord::ObjectRecord_HoldingPtr)
-        ObjectRecord::ObjectRecord_HoldingPtr = CMapDataExt::MakeObjectRecord(ObjectRecord::RecordType::Aircraft, true);
-    else
-        ObjectRecord::ObjectRecord_HoldingPtr->appendRecord(ObjectRecord::RecordType::Aircraft);
+    RecordBrush(ObjectRecord::RecordType::Aircraft);
     CAircraftData data;
     CMapData::Instance->GetAircraftData(nIndex, data);
 
@@ -4294,16 +3992,12 @@ void CViewObjectsExt::ApplyPropertyBrush_Aircraft(int nIndex, bool useTechnoDlg)
     else
         ApplyPropertyBrush_Aircraft(data);
 
-    CMapData::Instance->DeleteAircraftData(nIndex);
-    CMapData::Instance->SetAircraftData(&data, nullptr, nullptr, 0, "");
+    MapObjects::Edit(MapObjects::Kind::Aircraft, nIndex, data);
 }
 
 void CViewObjectsExt::ApplyPropertyBrush_Vehicle(int nIndex, bool useTechnoDlg)
 {
-    if (!ObjectRecord::ObjectRecord_HoldingPtr)
-        ObjectRecord::ObjectRecord_HoldingPtr = CMapDataExt::MakeObjectRecord(ObjectRecord::RecordType::Unit, true);
-    else
-        ObjectRecord::ObjectRecord_HoldingPtr->appendRecord(ObjectRecord::RecordType::Unit);
+    RecordBrush(ObjectRecord::RecordType::Unit);
     CUnitData data;
     CMapData::Instance->GetUnitData(nIndex, data);
 
@@ -4316,8 +4010,7 @@ void CViewObjectsExt::ApplyPropertyBrush_Vehicle(int nIndex, bool useTechnoDlg)
     else
         ApplyPropertyBrush_Vehicle(data);
 
-    CMapData::Instance->DeleteUnitData(nIndex);
-    CMapData::Instance->SetUnitData(&data, nullptr, nullptr, 0, "");
+    MapObjects::Edit(MapObjects::Kind::Unit, nIndex, data);
 }
 
 void CViewObjectsExt::ApplyPropertyBrush_Building(CBuildingData& data)
@@ -4574,8 +4267,6 @@ void CViewObjectsExt::OnExeTerminate()
     Owners.clear();
     DarkTheme::CleanupDarkThemeBrushes();
     CIsoViewExt::MapRendererIgnoreObjects.clear();
-    UserScriptExt::VariablePool.clear();
-    UserScriptExt::Temps.clear();
 }
 
 void CViewObjectsExt::InitializeOnUpdateEngine()
@@ -4589,6 +4280,7 @@ void CViewObjectsExt::InitializeOnUpdateEngine()
     CViewObjectsExt::PlacingRandomAircraft = -1;
     CViewObjectsExt::PlacingRandomTile = -1;
     CViewObjectsExt::PlacingWall = -1;
+    CViewObjectsExt::PlacingExtraBridge = -1;
     CViewObjectsExt::PlacingRandomRandomFacing = false;
     CIsoViewExt::EnableAutoTrack = false;
 
@@ -4601,7 +4293,6 @@ void CViewObjectsExt::InitializeOnUpdateEngine()
     CViewObjectsExt::CliffConnectionHeight = -1;
     CViewObjectsExt::LastCTTile = -1;
     CViewObjectsExt::CliffConnectionTile = -1;
-    CViewObjectsExt::CliffConnectionCoordRecords.clear();
     CViewObjectsExt::LastPlacedCT.Index = -1;
     CViewObjectsExt::ThisPlacedCT.Index = -1;
     CViewObjectsExt::LastTempPlacedCTIndex = -1;
@@ -4609,9 +4300,6 @@ void CViewObjectsExt::InitializeOnUpdateEngine()
     CViewObjectsExt::LastSuccessfulIndex = -1;
     CViewObjectsExt::NextCTHeightOffset = 0;
     CViewObjectsExt::HeightChanged = false;
-    CViewObjectsExt::LastPlacedCTRecords.clear();
-    CViewObjectsExt::LastCTTileRecords.clear();
-    CViewObjectsExt::LastHeightRecords.clear();
     CViewObjectsExt::LastPlacedCT.HeightAdjust = 0;
     CViewObjectsExt::CliffConnectionHeightAdjust = 0;
     if (CIsoView::CurrentCommand->Command != 0x17 && CIsoView::CurrentCommand->Command != 0x25)
@@ -4643,6 +4331,22 @@ bool CViewObjectsExt::UpdateEngine(int nData)
 
     if (nData >= 0)
         CViewObjectsExt::NeedChangeTreeViewSelect = true;
+
+    if (nData == Const_MorePlayerLocations)
+    {
+        CIsoViewExt::SelectMorePlayerLocation();
+        return true;
+    }
+
+    if (nData >= Const_ExtraBridge && nData - Const_ExtraBridge < CMapDataExt::ExtraBridgeSets.size())
+    {
+        CIsoView::CurrentCommand->Command = FACurrentCommand::ObjectPlace;
+        CIsoView::CurrentCommand->Type = 6;
+        CIsoView::CurrentCommand->Param = 5;
+        CIsoView::CurrentCommand->Overlay = 0; // Native high road bridge tool.
+        PlacingExtraBridge = nData - Const_ExtraBridge;
+        return true;
+    }
 
     do
     {

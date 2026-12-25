@@ -59,14 +59,6 @@ public:
     static bool TutorialTexts_Fix;
     static bool TutorialTexts_Viewer;
     static bool SkipTipsOfTheDay;
-    static bool SortByTriggerName;
-    static bool SortByLabelName;
-    static bool SortByLabelName_AITrigger;
-    static bool SortByLabelName_Trigger;
-    static bool SortByLabelName_Tag;
-    static bool SortByLabelName_Team;
-    static bool SortByLabelName_Taskforce;
-    static bool SortByLabelName_Script;
     static bool NewTriggerPlusID;
     static bool DisplayTriggerEnableInfo;
     static bool AttachedTriggerIsSelfCheck;
@@ -107,6 +99,7 @@ public:
 	static bool DrawCelltagTranslucent;
     static CPoint Waypoint_Text_ExtraOffset;
     static bool ExtWaypoints;
+    static bool Vera20kPlayerLocations;
     static bool ExtFacings;
     static bool ExtTilts;
     static bool ExtFacings_Drag;
@@ -205,7 +198,6 @@ public:
     static bool InheritType;
     static int TreeViewCameo_Size;
     static bool TreeViewCameo_Display;
-    static float LightingSource[3];
     static bool UseStrictNewTheater;
     static bool UseDefaultUnitImage;
     static bool UseDefaultUnitImage_TechnoAttachment;
@@ -218,6 +210,7 @@ public:
     static bool InGameDisplay_AlphaImage;
     static bool InGameDisplay_Bridge;
     static bool InGameDisplay_AnimAdjust;
+    static bool InGameDisplay_BuildingAnimations;
     static bool InGameDisplay_Cloakable;
     static bool InGameDisplay_RemapableOverlay;
     static bool DisplayBridgeOverlay;

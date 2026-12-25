@@ -60,8 +60,10 @@ protected:
     static void Initialize(HWND& hWnd);
     static void InitializeImporter(HWND& hWnd);
     static void Update(HWND& hWnd);
+    static void RefreshSections(bool reloadText);
 
     static void OnSelchangeListbox(int index = -1);
+    static void CommitPendingEdit();
     static void OnEditchangeINIEdit();
     static void OnEditchangeSearch();
     static void OnClickNewSection();

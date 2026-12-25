@@ -20,7 +20,6 @@
 #include "CLoading/Body.h"
 #include "CLoadingGraphics/Body.h"
 #include "CMapD/Body.h"
-#include "CMapScripts/Body.h"
 #include "CMinimap/Body.h"
 #include "CMMX/Body.h"
 #include "CNewHouse/Body.h"
@@ -58,6 +57,7 @@ void __stdcall FA2Expand::ExeRun()
     // CPropertyBuildingExt::ProgramStartupInit();
     // CPropertyInfantryExt::ProgramStartupInit();
     // CPropertyUnitExt::ProgramStartupInit();
+    CMinimapExt::ProgramStartupInit();
     CTileSetBrowserFrameExt::ProgramStartupInit();
     CSingleplayerSettingsExt::ProgramStartupInit();
     //CTagsExt::ProgramStartupInit();

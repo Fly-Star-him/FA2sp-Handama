@@ -741,51 +741,59 @@ int MixLoader::QueryFileIndex(const std::string& fileName, int mixIdx)
     return -1;
 }
 
-std::unique_ptr<uint8_t[]> MixLoader::LoadFile(const std::string& fileName, size_t* outSize, int mixIdx) 
+std::unique_ptr<uint8_t[]> MixLoader::LoadFile(const std::string& fileName, size_t* outSize, int mixIdx)
 {
-    mixIdx--;
-    if (mixFiles.empty()) return nullptr;
-    if (outSize) *outSize = 0;
+    if (outSize)
+        *outSize = 0;
+    size_t size = 0;
+    std::unique_ptr<uint8_t[]> data;
+    if (!LoadFileInto(fileName, [&](size_t count) {
+        size = count;
+        data = std::make_unique_for_overwrite<uint8_t[]>(count);
+        return data.get();
+        }, mixIdx))
+        return nullptr;
+        if (outSize)
+            *outSize = size;
+        return data;
+}
+
+bool MixLoader::LoadFileInto(const std::string& fileName,
+    const std::function<uint8_t* (size_t)>& allocate, int mixIdx)
+{
+    // LoadFile accepts a one-based explicit MIX, QueryFileIndex is zero-based.
     const uint32_t id = GetFileID(fileName);
-
-    MixFile* mf = nullptr;
     const MixEntry* entry = nullptr;
-
-    if (mixIdx >= 0 && mixIdx < (int)mixFiles.size())
+    MixFile* file = nullptr;
+    if (mixIdx > 0 && mixIdx <= static_cast<int>(mixFiles.size()))
     {
-        mf = &mixFiles[mixIdx];
-        for (const auto& e : mf->entries)
-        {
-            if (e.id == id) { entry = &e; break; }
-        }
+        file = &mixFiles[mixIdx - 1];
+        auto it = std::find_if(file->entries.begin(), file->entries.end(),
+            [id](const MixEntry& e) { return e.id == id; });
+        if (it == file->entries.end())
+            return false;
+        entry = &*it;
     }
     else
     {
-        auto itr = fileMap.find(id);
-        if (itr != fileMap.end())
-        {
-            mf = &mixFiles[itr->second.mixIndex];
-            entry = &mf->entries[itr->second.entryIndex];
-        }
+        auto it = fileMap.find(id);
+        if (it == fileMap.end())
+            return false;
+        file = &mixFiles[it->second.mixIndex];
+        entry = &file->entries[it->second.entryIndex];
     }
 
-    if (!mf || !entry) return nullptr;
-
-    if (!mf->fp)
-    {
-        mf->fp = fopen(mf->path.c_str(), "rb");
-        if (!mf->fp) return nullptr;
-    }
-
-    size_t got = 0;
-    auto buf = MixCipher::LoadEntry(mf->fp, mf->cipher, entry->offset, (size_t)entry->size, &got);
-    if (!buf) return nullptr;
-    if (outSize) *outSize = got;
-
+    if (!file->fp)
+        file->fp = fopen(file->path.c_str(), "rb");
+    if (!file->fp || !SeekFile64(file->fp, static_cast<int64_t>(entry->offset)))
+        return false;
+    auto* data = allocate(entry->size);
+    if (!data || fread(data, 1, entry->size, file->fp) != entry->size)
+        return false;
 #ifndef NDEBUG
-    Logger::Raw("Loaded from ExtMixLoader, file_path = [%s], data_offset = [%d]. ", mf->path, entry->offset);
+    Logger::Raw("Loaded from ExtMixLoader, file_path = [%s], data_offset = [%d]. ", file->path, entry->offset);
 #endif
-    return buf;
+    return true;
 }
 
 bool MixLoader::ExtractFile(const std::string& fileName, const std::string& outPath, int mixIdx)

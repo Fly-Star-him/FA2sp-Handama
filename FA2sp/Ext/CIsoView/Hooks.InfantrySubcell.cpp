@@ -2,31 +2,6 @@
 #include "../../FA2sp.h"
 #include "../CMapData/Body.h"
 
-DEFINE_HOOK(466E07, CIsoView_OnLButtonUp_DragInfantrySubcell, 5)
-{
-	if (!ExtConfigs::InfantrySubCell_Edit || !ExtConfigs::InfantrySubCell_Edit_Drag)
-		return 0;
-
-	GET_STACK(UINT, nFlags, 0x218);
-	GET_STACK(int, screenCoordX, 0x21C);
-	GET_STACK(int, screenCoordY, 0x220);
-	CMapDataExt::MakeObjectRecord(ObjectRecord::RecordType::Infantry);
-	auto pIsoView = CIsoViewExt::GetExtension();
-	CInfantryData inf;
-	CMapData::Instance->GetInfantryData(pIsoView->CurrentCellObjectIndex, inf);
-	CPoint point(screenCoordX, screenCoordY);
-	auto newMapCoord = pIsoView->GetCurrentMapCoord(point);
-	inf.X.Format("%d", newMapCoord.X);
-	inf.Y.Format("%d", newMapCoord.Y);
-	inf.SubCell.Format("%d", CIsoViewExt::GetSelectedSubcellInfantryIdx(newMapCoord.X, newMapCoord.Y, true));
-	if (nFlags != MK_SHIFT)
-		CMapData::Instance->DeleteInfantryData(pIsoView->CurrentCellObjectIndex);
-
-	CMapData::Instance->SetInfantryData(&inf, nullptr, nullptr, 0, -1);
-
-	return 0x467682;
-}
-
 static int GetInfantryCountAt(DWORD dwPos)
 {
 	int i;
@@ -47,7 +22,7 @@ DEFINE_HOOK(46BD99, CIsoView_PlaceCurrentObjectAt_PlaceInfantrySubcell, 5)
 	GET_STACK(int, X, 0x98);
 	GET_STACK(int, Y, 0x9C);
 
-	if (GetInfantryCountAt(X + Y * CMapData::Instance->MapWidthPlusHeight) >= 3)
+	if (!CMapDataExt::IsCoordInFullMap(X, Y) || GetInfantryCountAt(CMapData::Instance->GetCoordIndex(X, Y)) >= 3)
 		return 0x46D48C;
 
 	CInfantryData infantry;

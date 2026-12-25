@@ -1,4 +1,5 @@
 #include "SaveMap.h"
+#include "../Helpers/IniOutput.h"
 
 #include <Helpers/Macro.h>
 
@@ -184,68 +185,70 @@ DEFINE_HOOK(42B2EA, CFinalSunDlg_SaveMap_SkipStringDTOR, C)
     return 0x42B30F;
 }
 
+static int GetSavedPlayerWaypointLimit(CINI& ini)
+{
+    const int declared = ini.GetInteger("Basic", "MaxPlayers");
+    return ExtConfigs::Vera20kPlayerLocations || declared > MapFormat::OriginalPlayerStarts
+        ? MapFormat::PlayerStartLimit(declared) : MapFormat::OriginalPlayerStarts;
+}
+
+static void UpdatePlayerStartHeader(CINIExt& ini)
+{
+    auto& map = CMapData::Instance();
+    if (!map.IsMultiOnly())
+        return;
+
+    const auto cells = CMapDataExt::ReadPlayerWaypointCells(ini);
+    const int limit = GetSavedPlayerWaypointLimit(ini);
+    int count = 0;
+    FString key;
+    FString value;
+    for (int id = 0; id < limit; ++id)
+    {
+        const int cell = cells[id];
+        const int x = cell / MapFormat::PackedCellBase;
+        const int y = cell % MapFormat::PackedCellBase;
+        if (!map.IsCoordInMap(x, y))
+            continue;
+
+        key.Format("Waypoint%d", ++count);
+        value.Format("%d,%d", (7680 * (y - x) / 256 + 15360) / 60,
+            3840 * (x + y + 1) / 256 / 30);
+        ini.WriteString("Header", key, value);
+    }
+
+    for (int i = count + 1; i <= MapFormat::Vera20kMaxPlayerStarts; ++i)
+    {
+        key.Format("Waypoint%d", i);
+        ini.DeleteKey("Header", key);
+    }
+    ini.WriteString("Header", "NumberStartingPoints", STDHelpers::IntToString(count));
+
+    struct GetHeaderRect
+    {
+        static void Get(int& startx, int& starty, int& width, int& height)
+        {
+            JMP_STD(0x523DD0);
+        }
+    };
+    int startx, starty, width, height;
+    GetHeaderRect::Get(startx, starty, width, height);
+    ini.WriteString("Header", "StartX", STDHelpers::IntToString(startx));
+    ini.WriteString("Header", "StartY", STDHelpers::IntToString(starty));
+    ini.WriteString("Header", "Width", STDHelpers::IntToString(width));
+    ini.WriteString("Header", "Height", STDHelpers::IntToString(height));
+}
+
 bool SaveMapExt::SaveMapSilent(FString filepath, bool panic)
 {
     auto ini = &CINIExt::CurrentDocument;
     FString buffer;
-    FString buffer2;
 
     int previewOption = 1;
     if (!panic)
     {
         SaveMapExt::StopTimer();
         CIsoViewExt::SetStatusBarText(Translations::TranslateOrDefault("SavingMap", "Saving map..."));
-        struct GetHeaderRect
-        {
-            static void Get(int& startx, int& starty, int& width, int& height)
-            {
-                JMP_STD(0x523DD0);
-            }
-        };
-        if (CMapData::Instance->IsMultiOnly())
-        {
-            // Create [Header]
-            int i;
-            int wp_count = 0;
-            int xw[8] = { 0,0,0,0,0,0,0,0 };
-            int yw[8] = { 0,0,0,0,0,0,0,0 };
-            for (i = 0; i < 8; i++)
-            {
-                buffer.Format("%d", i);
-                if (ini->KeyExists("Waypoints", buffer))
-                {
-                    auto value = ini->GetString("Waypoints", buffer);
-                    int x = atoi(value) / 1000;
-                    int y = atoi(value) % 1000;
-                    xw[wp_count] = (7680 * (y - x) / 256 + 15360) / 60;
-                    yw[wp_count] = 3840 * (x + y + 1) / 256 / 30;
-                    wp_count++;
-                }
-            }
-
-            buffer.Format("%d", wp_count);
-            ini->WriteString("Header", "NumberStartingPoints", buffer);
-
-            for (i = 0; i < 8; i++)
-            {
-                buffer.Format("Waypoint%d", i + 1);
-                buffer2.Format("%d,%d", xw[i], yw[i]);
-                ini->WriteString("Header", buffer, buffer2);
-            }
-
-            int startx, starty, width, height;
-            GetHeaderRect::Get(startx, starty, width, height);
-
-            buffer.Format("%d", height);
-            ini->WriteString("Header", "Height", buffer);
-            buffer.Format("%d", width);
-            ini->WriteString("Header", "Width", buffer);
-            buffer.Format("%d", startx);
-            ini->WriteString("Header", "StartX", buffer);
-            buffer.Format("%d", starty);
-            ini->WriteString("Header", "StartY", buffer);
-        }
-
         previewOption = ini->GetInteger("FA2spVersionControl", "LastPreviewOption", 2);
     }
 
@@ -267,8 +270,26 @@ bool SaveMapExt::SaveMapSilent(FString filepath, bool panic)
 
 bool SaveMapExt::SaveMap(CINI* pINI, CFinalSunDlg* pFinalSun, FString filepath, int previewOption, bool showDialog, bool panic)
 {
+    MapObjects::BeforeDocument(pINI);
+    if (pINI == &CINIExt::CurrentDocument)
+    {
+        MapObjects::LayerEdges foundations;
+        for (const auto& [pos, cell] : CMapDataExt::GetColdEntries())
+        {
+            const auto& layers = cell.Structures;
+            for (size_t i = 1; i < layers.size(); ++i)
+                foundations.emplace_back(layers[i - 1].first, layers[i].first);
+        }
+        for (const auto& pool : MapObjects::Current())
+            if (MapObjects::IsTechno(pool.Type()))
+                MapObjects::SaveLayerOrder(CINIExt::CurrentDocument(), pool,
+                    pool.Type() == MapObjects::Kind::Building ? std::move(foundations) : MapObjects::LayerEdges{});
+    }
     if (!panic)
+    {
         SaveMapExt::ResetTimer();
+        UpdatePlayerStartHeader(*reinterpret_cast<CINIExt*>(pINI));
+    }
 
     if (SaveMapExt::IsAutoSaving)
         previewOption = 1;
@@ -407,6 +428,7 @@ bool SaveMapExt::SaveMap(CINI* pINI, CFinalSunDlg* pFinalSun, FString filepath, 
             pINI->WriteString("Preview", "Size", pSize);
 
             std::vector<MapCoord> PlayerLocations;
+            const int playerLimit = GetSavedPlayerWaypointLimit(*pINI);
 
             for (auto& cell : CMapDataExt::CellDataExts)
             {
@@ -422,9 +444,8 @@ bool SaveMapExt::SaveMap(CINI* pINI, CFinalSunDlg* pFinalSun, FString filepath, 
 
                 if (mapData.IsMultiOnly() && cell.Waypoint != -1)
                 {
-                    auto pSection = CINIExt::CurrentDocument->GetSection("Waypoints");
-                    auto& pWP = *pSection->GetKeyAt(cell.Waypoint);
-                    if (atoi(pWP) < 8)
+                    const auto* wp = MapObjects::Objects(MapObjects::Kind::Waypoint).At(cell.Waypoint);
+                    if (const int id = wp ? wp->KeyNumber : -1; id >= 0 && id < playerLimit)
                     {
                         bool found = false;
                         MapCoord pl;
@@ -542,16 +563,9 @@ bool SaveMapExt::SaveMap(CINI* pINI, CFinalSunDlg* pFinalSun, FString filepath, 
                             //no need to get house color
                             if (cell.Structure != -1 || cell.Infantry[0] != -1 || cell.Infantry[1] != -1 || cell.Infantry[2] != -1 || cell.Unit != -1 || cell.Aircraft != -1)
                                 color = RGB(123, 125, 123);
-                            if (cell.Structure != -1)
-                            {
-                                auto StrINIIndex = CMapDataExt::StructureIndexMap[cell.Structure];
-                                if (StrINIIndex != -1)
-                                {
-                                    auto& objRender = CMapDataExt::BuildingRenderDatasFix[StrINIIndex];
-                                    if (Variables::RulesMap.GetBool(objRender.ID, "NeedsEngineer"))
-                                        color = RGB(215, 215, 215);
-                                }
-                            }
+                            if (const auto* building = MapObjects::Objects(MapObjects::Kind::Building).At(cell.Structure))
+                                if (Variables::RulesMap.GetBool(building->TypeID, "NeedsEngineer"))
+                                    color = RGB(215, 215, 215);
 
                             LightingStruct ret;
                             switch (CFinalSunDlgExt::CurrentLighting)
@@ -710,9 +724,11 @@ bool SaveMapExt::SaveMap(CINI* pINI, CFinalSunDlg* pFinalSun, FString filepath, 
                 includeIni->LoadINIExt((uint8_t*)buffer.data(), buffer.length(), nullptr, true, true, true, &currentIncludeInis);
             }
 
-            auto saveSection = [&oss, &pInclude, &includeIni, pINI](INISection* pSection, FString sectionName)
+            auto saveSection = [&oss, &includeIni, pINI](INISection* pSection, const FString& sectionName)
             {
-                bool hasInclude = includeIni && includeIni->SectionExists(sectionName);
+                auto* included = includeIni ? includeIni->GetSection(sectionName) : nullptr;
+                const auto front = CMapDataExt::MapFrontlineComments.find(sectionName);
+                const auto inLine = CMapDataExt::MapInlineComments.find(sectionName);
                 bool wroteSection = false;
 
                 auto writeCommentBlock = [&oss](const FString& comment)
@@ -763,40 +779,27 @@ bool SaveMapExt::SaveMap(CINI* pINI, CFinalSunDlg* pFinalSun, FString filepath, 
 
                 auto writeEntry = [&](const ppmfc::CString& key, const ppmfc::CString& value)
                 {
-                    if (hasInclude)
+                    if (included)
                     {
-                        if (auto pIncludeSection = includeIni->GetSection(sectionName))
-                        {
-                            auto& keys = pIncludeSection->GetEntities();
-                            auto itr = keys.find(key);
-                            if (itr != keys.end() && itr->second == value)
-                                return;
-                        }
+                        auto& keys = included->GetEntities();
+                        auto itr = keys.find(key);
+                        if (itr != keys.end() && itr->second == value)
+                            return;
                     }
 
                     writeSectionHeaderOnce();
-
-                    auto fkIt = CMapDataExt::MapFrontlineComments[sectionName].find(key);
-                    if (fkIt != CMapDataExt::MapFrontlineComments[sectionName].end())
-                    {
-                        writeCommentBlock(fkIt->second);
-                    }
+                    if (front != CMapDataExt::MapFrontlineComments.end())
+                        if (const auto it = front->second.find(key); it != front->second.end())
+                            writeCommentBlock(it->second);
 
                     oss << key << "=" << value;
-
-                    auto ikIt = CMapDataExt::MapInlineComments[sectionName].find(key);
-                    if (ikIt != CMapDataExt::MapInlineComments[sectionName].end())
-                    {
-                        oss << " ; " << ikIt->second;
-                    }
-
+                    if (inLine != CMapDataExt::MapInlineComments.end())
+                        if (const auto it = inLine->second.find(key); it != inLine->second.end())
+                            oss << " ; " << it->second;
                     oss << "\n";
                 };
 
-                for (const auto& [key, value] : CINIOrderTracker::GetEntries(pINI, sectionName, pSection, ExtConfigs::SaveMap_AdaptiveSorting))
-                {
-                    writeEntry(key, value);
-                }
+                CINIOrderTracker::VisitEntries(pINI, sectionName, pSection, ExtConfigs::SaveMap_AdaptiveSorting, writeEntry);
 
                 if (wroteSection)
                     oss << "\n";
@@ -836,21 +839,19 @@ bool SaveMapExt::SaveMap(CINI* pINI, CFinalSunDlg* pFinalSun, FString filepath, 
             }
 
             const bool preserveSections = !SaveMapExt::IsAutoSaving && ExtConfigs::SaveMap_PreserveINISorting;
-            for (const auto& [sectionName, pSection] : CINIOrderTracker::GetSections(pINI, preserveSections))
-            {
-                if (!strcmp(sectionName, "Preview")
-                    || !strcmp(sectionName, "PreviewPack")
-                    || !strcmp(sectionName, "Header")
-                    || !strcmp(sectionName, "Digest"))
-                    continue;
+            CINIOrderTracker::VisitSections(pINI, preserveSections,
+                [&](const ppmfc::CString& sectionName, INISection* pSection) {
+                    if (sectionName != "Preview" && sectionName != "PreviewPack" &&
+                        sectionName != "Header" && sectionName != "Digest")
+                        saveSection(pSection, sectionName);
+                });
 
-                saveSection(pSection, sectionName);
-            }
-
-            // Generate the Digest
+            // Digest covers exactly the pre-encoding map, before [Digest].
             unsigned char hash[20];
-            const auto& hash_source = oss.str();
-            SHA1::hash(hash, hash_source.data(), hash_source.length());
+            {
+                const auto source = oss.view();
+                SHA1::hash(hash, source.data(), source.size());
+            }
 
             char hash_value[64] = { 0 };
             sprintf_s(
@@ -876,6 +877,7 @@ bool SaveMapExt::SaveMap(CINI* pINI, CFinalSunDlg* pFinalSun, FString filepath, 
                 }
             }
 
+            auto output = IniOutput::Take(oss, saveAsUTF8);
             if (saveAsMMX)
             {
                 FString core = p.stem().string();
@@ -898,16 +900,7 @@ bool SaveMapExt::SaveMap(CINI* pINI, CFinalSunDlg* pFinalSun, FString filepath, 
                 pFinalSun->PKTHeader.WriteString(core, "GameMode", pINI->GetString("Basic", "GameMode", "standard"));
 
                 MixPacker mix;
-                if (saveAsUTF8)
-                {
-                    FString output = oss.str();
-                    output.toUTF8();
-                    mix.Add(MMX, output.data(), output.size());
-                }
-                else
-                {
-                    mix.Add(MMX, oss.str().data(), oss.str().size());
-                }
+                mix.Add(MMX, output.data(), output.size());
 
                 std::ostringstream pkt;
                 for (auto& section : pFinalSun->PKTHeader.Dict)
@@ -917,7 +910,8 @@ bool SaveMapExt::SaveMap(CINI* pINI, CFinalSunDlg* pFinalSun, FString filepath, 
                         pkt << pair.first << "=" << pair.second << "\n";
                     pkt << "\n";
                 }
-                mix.Add(PKT, pkt.str().data(), pkt.str().size());
+                auto packet = std::move(pkt).str();
+                mix.Add(PKT, packet.data(), packet.size());
                 fout.close();
                 if (mix.Pack(filepath))
                 {
@@ -926,17 +920,7 @@ bool SaveMapExt::SaveMap(CINI* pINI, CFinalSunDlg* pFinalSun, FString filepath, 
             }
             else
             {
-                // Now just write the file
-                if (saveAsUTF8)
-                {
-                    FString output = oss.str();
-                    output.toUTF8();
-                    fout << output;
-                }
-                else
-                {
-                    fout << oss.str();
-                }
+                fout.write(output.data(), output.size());
                 fout.flush();
                 fout.close();
                 Logger::Raw("SaveMap : Successfully saved %u sections.\n", pINI->Dict.size());

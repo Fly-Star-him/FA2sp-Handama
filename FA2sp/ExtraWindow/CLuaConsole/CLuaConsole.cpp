@@ -1,4 +1,6 @@
 #include "CLuaConsole.h"
+#include "../../LogicObjects/Store.h"
+#include "LuaBrush.h"
 #include "CMcpServer.h"
 #include "LuaFunctions.cpp"
 #include "../CNewTrigger/CNewTrigger.h"
@@ -38,7 +40,6 @@ namespace fs = std::filesystem;
 
 HWND CLuaConsole::m_hwnd;
 CFinalSunDlg* CLuaConsole::m_parent;
-HWND CLuaConsole::hExecute;
 HWND CLuaConsole::hRun;
 HWND CLuaConsole::hOutputBox;
 HWND CLuaConsole::hInputBox;
@@ -46,12 +47,11 @@ HWND CLuaConsole::hOutputText;
 HWND CLuaConsole::hInputText;
 HWND CLuaConsole::hScripts;
 HWND CLuaConsole::hRunFile;
-HWND CLuaConsole::hApply;
 HWND CLuaConsole::hReset;
 HWND CLuaConsole::hSearchText;
 HWND CLuaConsole::hSplitter;
-bool CLuaConsole::applyingScript = false;
-bool CLuaConsole::applyingScriptFirst = true;
+FString CLuaConsole::brushScript;
+bool CLuaConsole::firstBrushClick = true;
 bool CLuaConsole::runFile = true;
 //HWND CLuaConsole::hStop;
 int CLuaConsole::origWndWidth;
@@ -66,18 +66,8 @@ int CLuaConsole::dragStartY = 0;
 
 bool CLuaConsole::needRedraw = false;
 bool CLuaConsole::recalculateOre = false;
-bool CLuaConsole::updateBuilding = false;
-bool CLuaConsole::updateUnit = false;
-bool CLuaConsole::updateInfantry = false;
-bool CLuaConsole::updateAircraft = false;
 bool CLuaConsole::updateNode = false;
 bool CLuaConsole::updateMinimap = false;
-bool CLuaConsole::updateTrigger = false;
-bool CLuaConsole::updateAITrigger = false;
-bool CLuaConsole::updateScript = false;
-bool CLuaConsole::updateTeam = false;
-bool CLuaConsole::updateTaskforce = false;
-bool CLuaConsole::updateCellTag = false;
 bool CLuaConsole::updateVariable = false;
 bool CLuaConsole::skipBuildingUpdate = false;
 bool CLuaConsole::yoloMode = false;
@@ -138,15 +128,11 @@ void CLuaConsole::Initialize(HWND& hWnd)
                 SetWindowText(hTarget, buffer);
         };
 
-    Translate(1005, "LuaScriptConsoleDescription");
-    HWND hDesc = GetDlgItem(hWnd, 1005);
+    HWND hDesc = GetDlgItem(hWnd, Controls::Description);
     buffer = Translations::TranslateOrDefault("LuaScriptConsoleDescription",
-        "Check 'Run File' to read the selected Lua script; otherwise, the input window will be used. "
-        "Click 'Run' to run the selected code. "
-        "Click 'Lua Brush' to run the script at the specified coordinates on the map. "
-        "Click 'Reset Lua' to reset Lua state. "
-        "Scripts may damage the map, please save it or execute the snapshot function before running. "
-        "Please refer to the documentation for available functions.");
+        "Check 'Run File' to use the selected file or uncheck it to use the input box. "
+        "Click 'Run'. Regular scripts run immediately. For brushes, click the map to apply and right-click to stop. "
+        "'Reset Lua' clears the Lua state. Save the map or take a snapshot before running scripts.");
     SetWindowText(hDesc, buffer);
 
     Translate(1006, "LuaScriptConsoleOuput");
@@ -154,11 +140,9 @@ void CLuaConsole::Initialize(HWND& hWnd)
     Translate(1008, "LuaScriptConsoleScripts");
     Translate(1011, "Options.Search");
     Translate(Controls::Run, "LuaScriptConsoleRun");
-    Translate(Controls::Apply, "LuaScriptConsoleBrush");
     Translate(Controls::RunFile, "LuaScriptConsoleRunFile");
     Translate(Controls::Reset, "LuaScriptConsoleReset");
 
-    hExecute = GetDlgItem(hWnd, Controls::Execute);
     hRun = GetDlgItem(hWnd, Controls::Run);
     hOutputBox = GetDlgItem(hWnd, Controls::OutputBox);
     hInputBox = GetDlgItem(hWnd, Controls::InputBox);
@@ -166,7 +150,6 @@ void CLuaConsole::Initialize(HWND& hWnd)
     hOutputText = GetDlgItem(hWnd, Controls::OutputText);
     hInputText = GetDlgItem(hWnd, Controls::InputText);
     hRunFile = GetDlgItem(hWnd, Controls::RunFile);
-    hApply = GetDlgItem(hWnd, Controls::Apply);
     hReset = GetDlgItem(hWnd, Controls::Reset);
     hSearchText = GetDlgItem(hWnd, Controls::SearchText);
     hSplitter = GetDlgItem(hWnd, Controls::Splitter);
@@ -180,9 +163,7 @@ void CLuaConsole::Initialize(HWND& hWnd)
 
     int tabWidth = 16;
     SendMessage(hInputBox, EM_SETTABSTOPS, 1, (LPARAM)&tabWidth);
-    applyingScript = false;
     runFile = true;
-    applyingScriptFirst = true;
     SendMessage(hRunFile, BM_SETCHECK, runFile, 0);
     CIsoView::ControlKeyIsDown() = false;
 
@@ -229,12 +210,12 @@ void CLuaConsole::InitializeLuaState()
     Lua.set_function("local_height", []() {return CMapData::Instance->LocalSize.Height; });
     Lua.set_function("local_top", []() {return CMapData::Instance->LocalSize.Top; });
     Lua.set_function("local_left", []() {return CMapData::Instance->LocalSize.Left; });
-    Lua.set_function("waypoint_count", []() {return CINIExt::CurrentDocument->GetKeyCount("Waypoints"); });
-    Lua.set_function("unit_count", []() {return CINIExt::CurrentDocument->GetKeyCount("Units"); });
-    Lua.set_function("infantry_count", []() {return CINIExt::CurrentDocument->GetKeyCount("Infantry"); });
-    Lua.set_function("building_count", []() {return CINIExt::CurrentDocument->GetKeyCount("Structures"); });
-    Lua.set_function("aircraft_count", []() {return CINIExt::CurrentDocument->GetKeyCount("Aircraft"); });
-    Lua.set_function("terrain_count", []() {return CINIExt::CurrentDocument->GetKeyCount("Terrain"); });
+    Lua.set_function("waypoint_count", []() {return MapObjects::Objects(MapObjects::Kind::Waypoint).Size(); });
+    Lua.set_function("unit_count", []() {return MapObjects::Objects(MapObjects::Kind::Unit).Size(); });
+    Lua.set_function("infantry_count", []() {return MapObjects::Objects(MapObjects::Kind::Infantry).Size(); });
+    Lua.set_function("building_count", []() {return MapObjects::Objects(MapObjects::Kind::Building).Size(); });
+    Lua.set_function("aircraft_count", []() {return MapObjects::Objects(MapObjects::Kind::Aircraft).Size(); });
+    Lua.set_function("terrain_count", []() {return MapObjects::Objects(MapObjects::Kind::Terrain).Size(); });
     Lua.set_function("smudge_count", []() {return CINIExt::CurrentDocument->GetKeyCount("Smudge"); });
     Lua.set_function("player_count", []() {
         if (CMapData::Instance->IsMultiOnly())
@@ -244,7 +225,7 @@ void CLuaConsole::InitializeLuaState()
             {
                 FString key;
                 key.Format("%d", i);
-                if (CINIExt::CurrentDocument->TryGetString("Waypoints", key) != nullptr)
+                if (MapObjects::Objects(MapObjects::Kind::Waypoint).Find(key))
                     wp_count++;
             }
             return wp_count;
@@ -278,10 +259,10 @@ void CLuaConsole::InitializeLuaState()
             return pSection->GetInteger("NodeCount");
         }
         return 0; });
-    Lua.set_function("trigger_count", []() { return CINIExt::CurrentDocument->GetKeyCount("Triggers"); });
+    Lua.set_function("trigger_count", []() { return static_cast<int>(Logic::Current().All(Logic::Kind::Trigger).size()); });
     Lua.set_function("tile_count", []() { return CMapDataExt::TileDataCount; });
     Lua.set_function("tile_set_count", []() { return CMapDataExt::TileSet_starts.size() - 1; });
-    Lua.set_function("tag_count", []() { return CINIExt::CurrentDocument->GetKeyCount("Tags"); });
+    Lua.set_function("tag_count", []() { return static_cast<int>(Logic::Current().All(Logic::Kind::Tag).size()); });
     Lua.set_function("theater", []() {return CINIExt::CurrentDocument->GetString("Map", "Theater").GetString(); });
     Lua.set_function("is_multiplay", []() {return CMapData::Instance->IsMultiOnly(); });
     Lua.set_function("language", []() {return (std::string)FinalAlertConfig::Language; });
@@ -517,6 +498,7 @@ void CLuaConsole::InitializeLuaState()
         });
     Lua.set_function("screenshot", screenshot);
     Lua.set_function("screenshot_temp", screenshot_temp);
+    Lua.set_function("capture_ddraw_render_state", capture_ddraw_render_state);
     Lua.set_function("get_tile_image", get_tile_image);
     Lua.set_function("place_node", [](std::string house, std::string type, int y, int x, sol::optional<int> index) {
         if (!index) {
@@ -1094,7 +1076,11 @@ void CLuaConsole::InitializeLuaState()
     Lua.set_function("set_variable_name", set_variable_name);
     Lua.set_function("add_variable", add_variable);
     
-    Lua.set_function("running_lua_brush", []() {return CLuaConsole::applyingScript; });
+    // The console recognizes this declaration before running the chunk.
+    Lua.set_function("lua_brush", []() {});
+    Lua.set_function("running_lua_brush", []() {
+        return !brushScript.empty() && CIsoView::CurrentCommand->Command == 0x23;
+    });
 
     Lua.set_function("open_file", OpenFileToString);
     Lua.set_function("save_file", SaveStringToFile);
@@ -1332,10 +1318,6 @@ void CLuaConsole::SetupOutputBoxStyle(HWND& hWnd)
     ::SendMessage(hWnd, SCI_SETCARETWIDTH, 0, 0);
     ::SendMessage(hWnd, SCI_SETCARETLINEVISIBLE, 0, 0);
 
-    // Set horizontal scroll width to auto
-    ::SendMessage(hWnd, SCI_SETSCROLLWIDTH, 1, 0);
-    ::SendMessage(hWnd, SCI_SETSCROLLWIDTHTRACKING, TRUE, 0);
-
     // Disable selection margin
     ::SendMessage(hWnd, SCI_SETMARGINMASKN, 1, 0);
     ::SendMessage(hWnd, SCI_SETMARGINWIDTHN, 1, 0);
@@ -1344,8 +1326,9 @@ void CLuaConsole::SetupOutputBoxStyle(HWND& hWnd)
     ::SendMessage(hWnd, SCI_SETMARGINLEFT, 0, 2);
     ::SendMessage(hWnd, SCI_SETMARGINRIGHT, 0, 2);
 
-    // Wrap mode - no wrap for code output
-    ::SendMessage(hWnd, SCI_SETWRAPMODE, SC_WRAP_NONE, 0);
+    // Wrap to the visible width without adding line breaks to copied output.
+    ::SendMessage(hWnd, SCI_SETWRAPMODE, SC_WRAP_WORD, 0);
+    ::SendMessage(hWnd, SCI_SETWRAPSTARTINDENT, 3, 0);
 
     bool isDark = ExtConfigs::EnableDarkMode;
 
@@ -1385,6 +1368,7 @@ void CLuaConsole::SetupOutputBoxStyle(HWND& hWnd)
 
 void CLuaConsole::Close(HWND& hWnd)
 {
+    CancelBrush();
     EndDialog(hWnd, NULL);
     ShowWindow(hWnd, SW_HIDE);
 
@@ -1590,13 +1574,6 @@ BOOL CALLBACK CLuaConsole::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lP
         newHeight = rect.bottom - rect.top;
         MoveWindow(hRun, topLeft.x + newWndWidth - origWndWidth, topLeft.y, newWidth, newHeight, TRUE);
 
-        GetWindowRect(hApply, &rect);
-        topLeft = { rect.left, rect.top };
-        ScreenToClient(hWnd, &topLeft);
-        newWidth = rect.right - rect.left;
-        newHeight = rect.bottom - rect.top;
-        MoveWindow(hApply, topLeft.x + newWndWidth - origWndWidth, topLeft.y, newWidth, newHeight, TRUE);
-
         GetWindowRect(hReset, &rect);
         topLeft = { rect.left, rect.top };
         ScreenToClient(hWnd, &topLeft);
@@ -1624,13 +1601,7 @@ BOOL CALLBACK CLuaConsole::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lP
         switch (ID)
         {
         case Controls::Run:
-            applyingScript = false;
-            OnClickRun(runFile);
-            break;
-        case Controls::Apply:
-            applyingScript = true;
-            CLuaConsole::applyingScriptFirst = true;
-            CIsoView::CurrentCommand->Command = 0x23;
+            OnClickRun();
             break;
         case Controls::RunFile:
             if (CODE == BN_CLICKED)
@@ -1639,6 +1610,7 @@ BOOL CALLBACK CLuaConsole::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lP
             }
             break;
         case Controls::Reset:
+            CancelBrush();
             InitializeLuaState();
             write_lua_console("Lua state has been reset.");
             break;
@@ -1675,19 +1647,28 @@ BOOL CALLBACK CLuaConsole::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lP
     return FALSE;
 }
 
-void CLuaConsole::UpdateCoords(int x, int y, bool firstRun, bool holdingClick)
+void CLuaConsole::CancelBrush()
 {
-    if (firstRun)
+    brushScript.clear();
+    if (CIsoView::CurrentCommand->Command == 0x23)
     {
-        CLuaConsole::applyingScriptFirst = false;
-        Lua["first_run"] = true;
+        CIsoView::CurrentCommand->Command = 0;
+        CIsoView::CurrentCommand->Type = 0;
     }
-    else
-        Lua["first_run"] = false;
+}
+
+void CLuaConsole::ApplyBrush(int x, int y, bool holdingClick)
+{
+    if (brushScript.empty())
+        return;
+
+    Lua["first_run"] = firstBrushClick;
+    firstBrushClick = false;
     Lua["control_down"] = CIsoView::ControlKeyIsDown();
     Lua["holding_click"] = holdingClick;
     Lua["X"] = y;
     Lua["Y"] = x;
+    ExecuteScript(brushScript);
 }
 
 void CLuaConsole::OnEditchangeSearch(HWND& hWnd)
@@ -1713,6 +1694,8 @@ static std::string ExtractLuaTopComments(const std::string& content)
 {
     std::istringstream stream(content);
     std::string line;
+    if (LuaBrush::HasDeclaration(content))
+        std::getline(stream, line);
     std::string result;
     bool foundComment = false;
     bool inMultiLine = false;
@@ -1796,6 +1779,33 @@ static std::string ExtractLuaTopComments(const std::string& content)
     return result;
 }
 
+static bool ReadSelectedLuaFile(HWND scripts, FString& content)
+{
+    int idx = SendMessage(scripts, LB_GETCURSEL, 0, 0);
+    if (idx == LB_ERR)
+        return false;
+
+    char fileName[MAX_PATH]{};
+    if (SendMessage(scripts, LB_GETTEXTLEN, idx, 0) >= MAX_PATH ||
+        SendMessage(scripts, LB_GETTEXT, idx, (LPARAM)fileName) == LB_ERR)
+        return false;
+
+    std::string path = CFinalSunAppExt::ExePathExt;
+    std::ifstream file(path + "\\Scripts\\" + fileName);
+    if (!file)
+        return false;
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    content = buffer.str();
+
+    auto encoding = STDHelpers::GetFileEncoding((uint8_t*)content.data(), content.size());
+    if (encoding == UTF8_BOM)
+        content.erase(0, 3);
+    if (encoding == UTF8_BOM || (ExtConfigs::UTF8Support_InferEncoding && encoding == UTF8))
+        content = CLuaConsole::EncodeUtf8ToAnsi(content);
+    return true;
+}
+
 void CLuaConsole::OnSelChangeScript(HWND& hWnd)
 {
     if (runFile)
@@ -1804,28 +1814,9 @@ void CLuaConsole::OnSelChangeScript(HWND& hWnd)
         if (showingComment)
             RestoreOutput();
 
-        std::string scriptPath = CFinalSunAppExt::ExePathExt;
-        scriptPath += "\\Scripts\\";
-        int idx = SendMessage(hScripts, LB_GETCURSEL, NULL, NULL);
-        if (idx == LB_ERR)
+        FString content;
+        if (!ReadSelectedLuaFile(hScripts, content))
             return;
-        char fileName[260]{ 0 };
-        SendMessage(hScripts, LB_GETTEXT, idx, (LPARAM)fileName);
-        scriptPath += fileName;
-        std::ifstream file(scriptPath);
-        if (file.fail())
-            return;
-        std::stringstream buffer;
-        buffer << file.rdbuf();
-        FString content = buffer.str();
-
-        // Convert encoding if needed
-        auto encoding = STDHelpers::GetFileEncoding((uint8_t*)content.data(), content.size());
-        bool loadAsUTF8 = ExtConfigs::UTF8Support_InferEncoding && encoding == UTF8 || encoding == UTF8_BOM;
-        if (loadAsUTF8)
-        {
-            content = CLuaConsole::EncodeUtf8ToAnsi(content);
-        }
 
         // Extract top-of-file Lua comments
         std::string comments = ExtractLuaTopComments(content);
@@ -1905,39 +1896,16 @@ std::vector<std::pair<int, std::string>> CLuaConsole::ScanHighRiskOperations(con
     return results;
 }
 
-void CLuaConsole::OnClickRun(bool fromFile)
+void CLuaConsole::OnClickRun()
 {
-    // If showing a temporary script comment, restore the backup first
-    if (showingComment)
-        RestoreOutput();
+    CancelBrush();
+    RestoreOutput();
 
     FString script;
-    if (fromFile)
+    if (runFile)
     {
-        std::string scriptPath = CFinalSunAppExt::ExePathExt;
-        scriptPath += "\\Scripts\\";
-        int idx = SendMessage(hScripts, LB_GETCURSEL, NULL, NULL);
-        char fileName[260]{ 0 };
-        SendMessage(hScripts, LB_GETTEXT, idx, (LPARAM)fileName);
-        scriptPath += fileName;
-        std::ifstream file(scriptPath);
-        if (file.fail())
+        if (!ReadSelectedLuaFile(hScripts, script))
             return;
-        std::stringstream buffer;
-        buffer << file.rdbuf();
-        std::string raw = buffer.str();
-
-        auto encoding = STDHelpers::GetFileEncoding((uint8_t*)raw.data(), raw.size());
-        bool loadAsUTF8 = ExtConfigs::UTF8Support_InferEncoding && encoding == UTF8 || encoding == UTF8_BOM;
-        if (loadAsUTF8)
-        {
-            // Convert UTF-8 to ANSI, preserving non-ANSI chars (emoji) as <emoji:XXXXXX>
-            script = CLuaConsole::EncodeUtf8ToAnsi(raw);
-        }
-        else
-        {
-            script = raw.c_str();
-        }
     }
     else
     {
@@ -1946,12 +1914,29 @@ void CLuaConsole::OnClickRun(bool fromFile)
         std::string utf8(len, '\0');
         if (len > 0)
             SendMessage(hInputBox, SCI_GETTEXT, len + 1, (LPARAM)&utf8[0]);
+        if (utf8.starts_with("\xEF\xBB\xBF"))
+            utf8.erase(0, 3);
         // Convert to ANSI, preserving non-ANSI chars (emoji) as <emoji:XXXXXX>
         script = CLuaConsole::EncodeUtf8ToAnsi(utf8);
     }
 
+    if (LuaBrush::IsBrushScript(script))
+    {
+        brushScript = std::move(script);
+        firstBrushClick = true;
+        CIsoView::CurrentCommand->Command = 0x23;
+        write_lua_console(Translations::TranslateOrDefault("LuaScriptConsoleBrushReady",
+            "Lua brush active.\r\n   Click the map to run.\r\n   Right-click to stop."));
+        return;
+    }
+
+    ExecuteScript(std::move(script));
+}
+
+void CLuaConsole::ExecuteScript(FString script)
+{
     // Static scan for high-risk operations before execution
-    auto highRiskOps = ScanHighRiskOperations(std::string(script.data(), script.size()));
+    auto highRiskOps = ScanHighRiskOperations(script);
     if (!highRiskOps.empty())
     {
         std::ostringstream warnMsg;
@@ -1977,15 +1962,18 @@ void CLuaConsole::OnClickRun(bool fromFile)
 
     auto now = std::chrono::system_clock::now();
     std::time_t now_c = std::chrono::system_clock::to_time_t(now);
-    char* dt = ctime(&now_c);
+    char timestamp[32]{};
+    std::strftime(timestamp, sizeof(timestamp), "%Y-%m-%d %H:%M:%S", std::localtime(&now_c));
     auto timeStart = duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::ostringstream oss;
-    oss << "==============================\r\n   Lua Script Console for FA2SPHE\r\n   Time: " << dt << "   ==============================";
+    oss << "==============================\r\n   Lua Script Console for FA2SPHE\r\n   Time: "
+        << timestamp << "\r\n   ==============================";
     std::string text = oss.str();
 
     write_lua_console(text);
     LuaFunctions::time = timeStart;
     skipBuildingUpdate = true;
+    std::optional<Logic::Batch> logic(std::in_place);
     VEHGuard guard(false);
     if (IsDebuggerPresent())
     {
@@ -2056,80 +2044,17 @@ void CLuaConsole::OnClickRun(bool fromFile)
         }
     }
   
+    logic.reset();
     for (auto& ini : LoadedINIs)
     {
         GameDelete(ini.second);
     }
     LoadedINIs.clear();
     skipBuildingUpdate = false;
-    if (updateBuilding)
-    {
-        updateBuilding = false;	
-        CMapDataExt::UpdateFieldStructureData_RedrawMinimap();
-    }
-    if (updateUnit)
-    {
-        updateUnit = false;
-        CMapDataExt::UpdateFieldUnitData_RedrawMinimap();
-    }
-    if (updateInfantry)
-    {
-        updateInfantry = false;
-        CMapDataExt::UpdateFieldInfantryData_RedrawMinimap();
-    }
-    if (updateAircraft)
-    {
-        updateAircraft = false;
-        CMapDataExt::UpdateFieldAircraftData_RedrawMinimap();
-    }
     if (updateNode)
     {
         updateNode = false;
         CMapData::Instance->UpdateFieldBasenodeData(FALSE);
-    }
-    if (updateCellTag)
-    {
-        updateCellTag = false;
-        CMapData::Instance->UpdateFieldCelltagData(FALSE);
-    }
-    if (updateTrigger)
-    {
-        updateTrigger = false;
-        bool noEditor = true;
-        for (int i = 0; i < TRIGGER_EDITOR_MAX_COUNT; ++i)
-        {
-            if (CNewTrigger::Instance[i].GetHandle())
-            {
-                noEditor = false;
-                ::SendMessage(CNewTrigger::Instance[i].GetHandle(), 114514, 0, 0);
-            }
-        }
-        if (noEditor)
-            CMapDataExt::UpdateTriggers();
-    }
-    if (updateAITrigger)
-    {
-        updateAITrigger = false;
-        if (CNewAITrigger::GetHandle())
-            ::SendMessage(CNewAITrigger::GetHandle(), 114514, 0, 0);
-    }
-    if (updateScript)
-    {
-        updateScript = false;
-        if (CNewScript::GetHandle())
-            ::SendMessage(CNewScript::GetHandle(), 114514, 0, 0);
-    }
-    if (updateTeam)
-    {
-        updateTeam = false;
-        if (CNewTeamTypes::GetHandle())
-            ::SendMessage(CNewTeamTypes::GetHandle(), 114514, 0, 0);
-    }
-    if (updateTaskforce)
-    {
-        updateTaskforce = false;
-        if (CNewTaskforce::GetHandle())
-            ::SendMessage(CNewTaskforce::GetHandle(), 114514, 0, 0);
     }
     if (updateVariable)
     {
@@ -2166,5 +2091,4 @@ void CLuaConsole::OnClickRun(bool fromFile)
         redraw_window();
         needRedraw = false;
     }
-    CMapDataExt::DeleteBuildingByIniID = false;
 }

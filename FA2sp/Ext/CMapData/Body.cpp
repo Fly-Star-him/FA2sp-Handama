@@ -1,6 +1,9 @@
 #include "Body.h"
+#include "../CLoading/AssetLookup.h"
+#include "IndexedCellStore.h"
+#include "MinimapObjects.h"
 
-#include "../../Algorithms/lzo.h"
+#include "../../Miscs/MapLighting.h"
 #include "../../Miscs/SaveMap.h"
 #include "../../Extra/BridgeExt.h"
 
@@ -8,6 +11,9 @@
 #include <CFinalSunDlg.h>
 #include <corecrt_math_defines.h>
 #include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -43,6 +49,7 @@
 #include "../CIsoView/Body.h"
 #include "../CTileSetBrowserFrame/TabPages/TagSort.h"
 #include "../../Miscs/Palettes.h"
+#include "../../CncVxlRenderText.h"
 #include "../CLoading/Body.h"
 #include "../../Miscs/Hooks.INI.h"
 #include <unordered_set>
@@ -62,31 +69,43 @@ std::vector<BuildingRenderData> CMapDataExt::BuildingRenderDatasFix;
 std::vector<OverlayTypeData> CMapDataExt::OverlayTypeDatas;
 CellDataExt CMapDataExt::CellDataExt_FindCell;
 std::vector<CellDataExt> CMapDataExt::CellDataExts;
-std::unordered_map<int, CellDataExtColdData> CMapDataExt::CellDataExtColds;
 CellDataExtColdData CMapDataExt::EmptyCold;
+
+namespace
+{
+    IndexedCellStore<CellDataExtColdData> coldCells;
+}
 
 CellDataExtColdData& CMapDataExt::GetCold(int index)
 {
-    return CMapDataExt::CellDataExtColds[index];
+    return coldCells.Get(index);
 }
 
 CellDataExtColdData* CMapDataExt::GetColdOrNull(int index)
 {
-    auto it = CMapDataExt::CellDataExtColds.find(index);
-    return it == CMapDataExt::CellDataExtColds.end() ? nullptr : &it->second;
+    return coldCells.Find(index);
 }
 
 void CMapDataExt::PruneColdIfEmpty(int index)
 {
-    auto it = CMapDataExt::CellDataExtColds.find(index);
-    if (it != CMapDataExt::CellDataExtColds.end() && it->second.IsEmpty())
-        CMapDataExt::CellDataExtColds.erase(it);
+    coldCells.PruneIfEmpty(index);
+}
+
+void CMapDataExt::ClearColdFields(void (*clearFields)(CellDataExtColdData&))
+{
+    coldCells.ClearFields(clearFields);
 }
 
 void CMapDataExt::ClearColds()
 {
-    CMapDataExt::CellDataExtColds.clear();
+    coldCells.Reset(CellDataExts.size());
 }
+
+const std::unordered_map<int, CellDataExtColdData>& CMapDataExt::GetColdEntries()
+{
+    return coldCells.Entries();
+}
+
 CellData CMapDataExt::ExtTempCellData;
 //MapCoord CMapDataExt::CurrentMapCoord;
 MapCoord CMapDataExt::CurrentMapCoordPaste;
@@ -106,13 +125,13 @@ int CMapDataExt::WaterBridge;
 int CMapDataExt::RampBase;
 int CMapDataExt::BridgeSet;
 int CMapDataExt::WoodBridgeSet;
+std::vector<CMapDataExt::ExtraBridgeSet> CMapDataExt::ExtraBridgeSets;
 int CMapDataExt::HeightBase;
 int CMapDataExt::ClearSet;
 int CMapDataExt::AutoShore_ShoreTileSet;
 int CMapDataExt::AutoShore_GreenTileSet;
 float CMapDataExt::ConditionYellow = 0.5f;
 float CMapDataExt::ConditionRed = 0.25f;
-bool CMapDataExt::DeleteBuildingByIniID = false;
 std::unordered_set<int> CMapDataExt::ShoreTileSets;
 std::unordered_map<int, bool> CMapDataExt::SoftTileSets;
 FString CMapDataExt::BitmapImporterTheater;
@@ -122,22 +141,20 @@ Palette CMapDataExt::Palette_ISO;
 Palette CMapDataExt::Palette_ISO_NoTint;
 Palette CMapDataExt::Palette_Shadow;
 Palette CMapDataExt::Palette_AlphaImage;
-std::vector<std::pair<LightingSourcePosition, LightingSource>> CMapDataExt::LightingSources;
 FHashSet CMapDataExt::LightingBuildingTypes;
 std::vector<LatInfo> CMapDataExt::Tile_to_lat;
 std::set<int> CMapDataExt::Lat_releated_sets;
 std::map<int, std::vector<int>> CMapDataExt::Same_Smooth_tile_lats;
 std::vector<int> CMapDataExt::TileSet_starts;
-FHashMap<std::shared_ptr<Trigger>> CMapDataExt::Triggers;
-std::vector<short> CMapDataExt::StructureIndexMap;
 std::vector<TubeData> CMapDataExt::Tubes;
 std::unordered_map<int, TileAnimation> CMapDataExt::TileAnimations;
-FHashMap<COLORREF> CMapDataExt::Colors;
+FHashMap<RemapColor> CMapDataExt::Colors;
 FHashMap<COLORREF> CMapDataExt::WAETriggerColors;
 std::unordered_map<int, FString> CMapDataExt::TileSetOriginSetNames[6];
 FHashSet CMapDataExt::TerrainPaletteBuildings;
 FHashSet CMapDataExt::DamagedAsRubbleBuildings;
 std::unordered_set<int> CMapDataExt::RedrawExtraTileSets;
+std::unordered_set<int> CMapDataExt::TunnelTileSets;
 std::unordered_set<int> CMapDataExt::NoHeightRedrawTileSets;
 std::unordered_map<int, Palette*> CMapDataExt::TileSetPalettes;
 int CMapDataExt::NewINIFormat = 4;
@@ -154,10 +171,7 @@ int CMapDataExt::GetXPlusYLimit(int mapWidthPlusHeight)
 		std::abort(); // Such a map would overflow the overlay buffers
 	}
 
-	if (mapWidthPlusHeight >= 1024)
-		return 2048;
-
-	return mapWidthPlusHeight >= 512 ? 1024 : 512;
+	return MapFormat::OverlayStride(mapWidthPlusHeight);
 }
 
 std::vector<WORD> CMapDataExt::NewOverlay;
@@ -193,9 +207,6 @@ bool CMapDataExt::Init_OpenMinimap = false;
 float CMapDataExt::ExtraUnitLight = 0.2f;
 float CMapDataExt::ExtraInfantryLight = 0.2f;
 float CMapDataExt::ExtraAircraftLight = 0.2f;
-std::vector<CUnitDataFS> CMapDataExt::UnitDatasExt;
-std::vector<CAircraftDataFS> CMapDataExt::AircraftDatasExt;
-std::vector<CBuildingDataFS> CMapDataExt::BuildingDatasExt;
 std::unordered_map<CTileBlockClass*, TileBlockExt> CMapDataExt::TileBlockDataExt;
 bool CMapDataExt::IsInitingPropertyDialog = false;
 std::set<VertexHeight> CMapDataExt::RampGeneratorAnchors;
@@ -340,11 +351,8 @@ void CMapDataExt::RemapableOverlay_RefreshBuildingIndices()
 		if (cell.CenterBuildingIndex == -1)
 			continue;
 
-		int strINI = StructureIndexMap[cell.CenterBuildingIndex];
-		if (strINI >= 0) {
-			cell.RemapableColor =
-				BuildingRenderDatasFix[strINI].HouseColor;
-		}
+		if (MapObjects::Objects(MapObjects::Kind::Building).At(cell.CenterBuildingIndex))
+			cell.RemapableColor = BuildingRenderDatasFix[cell.CenterBuildingIndex].HouseColor;
 	}
 }
 
@@ -381,250 +389,6 @@ void CMapDataExt::RemapableOverlay_RemoveBuilding(int buildingIndex)
 		BuildingCenterCoords.erase(it);
 		RemapableOverlay_RefreshBuildingIndices();
 	}
-}
-
-void CMapDataExt::GetBuildingDataFS(const char* str, CBuildingDataFS& data)
-{
-	const char* start = str;
-	int field = 0;
-
-	auto assign = [&](int idx, const char* s, const char* e)
-	{
-		switch (idx)
-		{
-		case 0:  data.House.assign(s, e - s); break;
-		case 1:  data.TypeID.assign(s, e - s); break;
-		case 2:  data.Health.assign(s, e - s); break;
-		case 3:  data.Y.assign(s, e - s); break;
-		case 4:  data.X.assign(s, e - s); break;
-		case 5:  data.Facing.assign(s, e - s); break;
-		case 6:  data.Tag.assign(s, e - s); break;
-		case 7:  data.AISellable.assign(s, e - s); break;
-		case 8:  data.AIRebuildable.assign(s, e - s); break;
-		case 9:  data.PoweredOn.assign(s, e - s); break;
-		case 10: data.Upgrades.assign(s, e - s); break;
-		case 11: data.SpotLight.assign(s, e - s); break;
-		case 12: data.Upgrade1.assign(s, e - s); break;
-		case 13: data.Upgrade2.assign(s, e - s); break;
-		case 14: data.Upgrade3.assign(s, e - s); break;
-		case 15: data.AIRepairable.assign(s, e - s); break;
-		case 16: data.Nominal.assign(s, e - s); break;
-		default: break;
-		}
-	};
-
-	for (const char* p = str; ; ++p)
-	{
-		if (*p == ',' || *p == '\0')
-		{
-			assign(field++, start, p);
-			if (*p == '\0') break;
-			start = p + 1;
-		}
-	}
-}
-
-void CMapDataExt::GetUnitDataFS(const char* str, CUnitDataFS& data)
-{
-	const char* start = str;
-	int field = 0;
-
-	auto assign = [&](int idx, const char* s, const char* e)
-	{
-		switch (idx)
-		{
-		case 0:  data.House.assign(s, e - s); break;
-		case 1:  data.TypeID.assign(s, e - s); break;
-		case 2:  data.Health.assign(s, e - s); break;
-		case 3:  data.Y.assign(s, e - s); break;
-		case 4:  data.X.assign(s, e - s); break;
-		case 5:  data.Facing.assign(s, e - s); break;
-		case 6:  data.Status.assign(s, e - s); break;
-		case 7:  data.Tag.assign(s, e - s); break;
-		case 8:  data.VeterancyPercentage.assign(s, e - s); break;
-		case 9:  data.Group.assign(s, e - s); break;
-		case 10: data.IsAboveGround.assign(s, e - s); break;
-		case 11: data.FollowsIndex.assign(s, e - s); break;
-		case 12: data.AutoNORecruitType.assign(s, e - s); break;
-		case 13: data.AutoYESRecruitType.assign(s, e - s); break;
-		default: break;
-		}
-	};
-
-	for (const char* p = str; ; ++p)
-	{
-		if (*p == ',' || *p == '\0')
-		{
-			assign(field++, start, p);
-			if (*p == '\0') break;
-			start = p + 1;
-		}
-	}
-}
-
-void CMapDataExt::GetAircraftDataFS(const char* str, CAircraftDataFS& data)
-{
-	const char* start = str;
-	int field = 0;
-
-	auto assign = [&](int idx, const char* s, const char* e)
-	{
-		switch (idx)
-		{
-		case 0:  data.House.assign(s, e - s); break;
-		case 1:  data.TypeID.assign(s, e - s); break;
-		case 2:  data.Health.assign(s, e - s); break;
-		case 3:  data.Y.assign(s, e - s); break;
-		case 4:  data.X.assign(s, e - s); break;
-		case 5:  data.Facing.assign(s, e - s); break;
-		case 6:  data.Status.assign(s, e - s); break;
-		case 7:  data.Tag.assign(s, e - s); break;
-		case 8:  data.VeterancyPercentage.assign(s, e - s); break;
-		case 9:  data.Group.assign(s, e - s); break;
-		case 10: data.AutoNORecruitType.assign(s, e - s); break;
-		case 11: data.AutoYESRecruitType.assign(s, e - s); break;
-		default: break;
-		}
-	};
-
-	for (const char* p = str; ; ++p)
-	{
-		if (*p == ',' || *p == '\0')
-		{
-			assign(field++, start, p);
-			if (*p == '\0') break;
-			start = p + 1;
-		}
-	}
-}
-
-void CMapDataExt::GetInfantryData(const char* str, CInfantryData& data)
-{
-	auto splits = STDHelpers::SplitString(str, 13);
-
-	data.House = splits[0];
-	data.TypeID = splits[1];
-	data.Health = splits[2];
-	data.Y = splits[3];
-	data.X = splits[4];
-	data.SubCell = splits[5];
-	data.Status = splits[6];
-	data.Facing = splits[7];
-	data.Tag = splits[8];
-	data.VeterancyPercentage = splits[9];
-	data.Group = splits[10];
-	data.IsAboveGround = splits[11];
-	data.AutoNORecruitType = splits[12];
-	data.AutoYESRecruitType = splits[13];
-}
-
-CBuildingDataFS& CMapDataExt::GetBuildingDataFsFromMap(size_t index)
-{
-	static CBuildingDataFS empty = [] {
-		CBuildingDataFS fs;
-		fs.House = "none";
-		fs.TypeID = "none";
-		fs.Health = "256";
-		fs.Y = "0";
-		fs.X = "0";
-		fs.Facing = "0";
-		fs.Tag = "None";
-		fs.AISellable = "0";
-		fs.AIRebuildable = "0";
-		fs.PoweredOn = "0";
-		fs.Upgrades = "0";
-		fs.SpotLight = "0";
-		fs.Upgrade1 = "None";
-		fs.Upgrade2 = "None";
-		fs.Upgrade3 = "None";
-		fs.AIRepairable = "0";
-		fs.Nominal = "0";
-
-		return fs;
-	}();
-
-	if (index < BuildingDatasExt.size())
-		return BuildingDatasExt[index];
-	return empty;
-}
-
-CUnitDataFS& CMapDataExt::GetUnitDadaFsFromMap(size_t index)
-{
-	static CUnitDataFS empty = [] {
-		CUnitDataFS fs;
-		fs.House = "none";
-		fs.TypeID = "none";
-		fs.Health = "256";
-		fs.Y = "0";
-		fs.X = "0";
-		fs.Facing = "0";
-		fs.Tag = "None";
-		fs.Status = "Guard";
-		fs.VeterancyPercentage = "0";
-		fs.Group = "-1";
-		fs.IsAboveGround = "0";
-		fs.FollowsIndex = "-1";
-		fs.AutoNORecruitType = "0";
-		fs.AutoYESRecruitType = "0";
-
-		return fs;
-	}();
-
-	if (index < UnitDatasExt.size())
-		return UnitDatasExt[index];
-	return empty;
-}
-
-CInfantryData& CMapDataExt::GetInfantryDataFromMap(size_t index)
-{
-	static CInfantryData empty = [] {
-		CInfantryData fs;
-		fs.House = "none";
-		fs.TypeID = "none";
-		fs.Health = "256";
-		fs.Y = "0";
-		fs.X = "0";
-		fs.Facing = "0";
-		fs.SubCell = "0";
-		fs.Tag = "None";
-		fs.Status = "Guard";
-		fs.VeterancyPercentage = "0";
-		fs.Group = "-1";
-		fs.IsAboveGround = "0";
-		fs.AutoNORecruitType = "0";
-		fs.AutoYESRecruitType = "0";
-
-		return fs;
-	}();
-
-	if (index < CMapData::Instance->InfantryDatas.size())
-		return CMapData::Instance->InfantryDatas[index];
-	return empty;
-}
-
-CAircraftDataFS& CMapDataExt::GetAircraftDataFsFromMap(size_t index)
-{
-	static CAircraftDataFS empty = [] {
-		CAircraftDataFS fs;
-		fs.House = "none";
-		fs.TypeID = "none";
-		fs.Health = "256";
-		fs.Y = "0";
-		fs.X = "0";
-		fs.Facing = "0";
-		fs.Tag = "None";
-		fs.Status = "Guard";
-		fs.VeterancyPercentage = "0";
-		fs.Group = "-1";
-		fs.AutoNORecruitType = "0";
-		fs.AutoYESRecruitType = "0";
-
-		return fs;
-	}();
-
-	if (index < AircraftDatasExt.size())
-		return AircraftDatasExt[index];
-	return empty;
 }
 
 int CMapDataExt::GetOreValue(unsigned short nOverlay, unsigned char nOverlayData)
@@ -761,8 +525,8 @@ void CMapDataExt::ProcessBuildingType(const char* ID)
 		}
 		else
 		{
-			DataExt.Width = 3;
-			DataExt.Height = 3;
+			DataExt.Width = DataExt.RealWidth = 3;
+			DataExt.Height = DataExt.RealHeight = 3;
 			DataExt.Foundations = new std::vector<MapCoord>;
 			DataExt.Foundations->push_back({ 0,0 });
 			DataExt.Foundations->push_back({ 1,0 });
@@ -1002,33 +766,78 @@ BuildingPowers CMapDataExt::GetStructurePower(ppmfc::CString value)
 	return GetStructurePower(object);
 }
 
-void CMapDataExt::GetBuildingDataByIniID(int bldID, CBuildingData& data)
-{
-	auto atoms = STDHelpers::SplitString(CINIExt::CurrentDocument->GetValueAt("Structures", bldID), 16);
-	data.House = atoms[0];
-	data.TypeID = atoms[1];
-	data.Health = atoms[2];
-	data.Y = atoms[3];
-	data.X = atoms[4];
-	data.Facing = atoms[5];
-	data.Tag = atoms[6];
-	data.AISellable = atoms[7];
-	data.AIRebuildable = atoms[8];
-	data.PoweredOn = atoms[9];
-	data.Upgrades = atoms[10];
-	data.SpotLight = atoms[11];
-	data.Upgrade1 = atoms[12];
-	data.Upgrade2 = atoms[13];
-	data.Upgrade3 = atoms[14];
-	data.AIRepairable = atoms[15];
-	data.Nominal = atoms[16];
-}
-
 int CMapDataExt::GetSafeTileIndex(int idx)
 {
 	if (idx >= CMapDataExt::TileDataCount)
 		idx = 0;
 	return idx;
+}
+
+bool CMapDataExt::IsBridgeTerrainTile(int tile)
+{
+    return TileData && tile >= 0 && tile < TileDataCount && IsBridgeTileSet(TileData[tile].TileSet);
+}
+
+bool CMapDataExt::IsBridgeTileSet(int tileSet)
+{
+    return tileSet >= 0 && (tileSet == BridgeSet || tileSet == WoodBridgeSet
+        || std::ranges::any_of(ExtraBridgeSets, [tileSet](const auto& bridge) { return bridge.TileSet == tileSet; }));
+}
+
+bool CMapDataExt::IsExtraBridgeOverlay(WORD overlay)
+{
+    return std::ranges::any_of(ExtraBridgeSets, [overlay](const auto& bridge)
+        { return bridge.OverlayY == overlay || bridge.OverlayX == overlay; });
+}
+
+static void LoadExtraBridgeSets(const std::vector<ppmfc::CString>& overlays)
+{
+    auto& bridges = CMapDataExt::ExtraBridgeSets;
+    bridges.clear();
+    auto theater = CINI::CurrentTheater();
+    if (!theater)
+        return;
+
+    auto findOverlay = [&](const FString& id) -> WORD
+    {
+        const auto it = std::ranges::find_if(overlays, [&](const auto& name)
+            { return id.CompareNoCase(name) == 0; });
+        const auto index = it - overlays.begin();
+        return it != overlays.end() && index < 0xFFFF ? static_cast<WORD>(index) : 0xFFFF;
+    };
+
+    for (const char* key : {"ExtraBridgeSets", "ExtraWoodBridgeSets"})
+    {
+        const FString typesKey = FString(key) + ".Types";
+        const auto sets = FString::SplitStringTrimmed(theater->GetString("General", key));
+        const auto types = FString::SplitStringTrimmed(theater->GetString("General", typesKey));
+
+        for (size_t i = 0; i < std::min(sets.size(), types.size()); ++i)
+        {
+            if (sets[i].empty() && types[i].empty())
+                continue;
+
+            int tileSet = -1;
+            const auto end = sets[i].data() + sets[i].size();
+            const auto [ptr, error] = std::from_chars(sets[i].data(), end, tileSet);
+            if (error != std::errc{} || ptr != end || tileSet < 0 || !types[i].ends_with('1'))
+            {
+                continue;
+            }
+
+            FString section;
+            section.Format("TileSet%04d", tileSet);
+            auto overlayX = types[i];
+            overlayX.back() = '2';
+            const WORD y = findOverlay(types[i]);
+            const WORD x = findOverlay(overlayX);
+            if (theater->GetInteger(section, "TilesInSet", 0) <= 0 || y == 0xFFFF || x == 0xFFFF)
+            {
+                continue;
+            }
+            bridges.push_back({tileSet, y, x, theater->GetString(section, "SetName", types[i])});
+        }
+    }
 }
 
 int CMapDataExt::GetSafeSubTileIndex(int tile, int idx)
@@ -1050,42 +859,17 @@ void CMapDataExt::AddCellTagExt(const char* lpTag, int dwPos)
     {
         for (int gy = Y - pIsoView->BrushSizeY / 2; gy <= Y + pIsoView->BrushSizeY / 2; gy++)
         {
-            if (!CMapDataExt::IsCoordInFullMap(gx, gy))
+            if (!CMapDataExt::IsCoordInFullMap(gx, gy) || !CIsoViewExt::CheckPackedCell(gx, gy))
                 continue;
 
-			int intKey = gx * 1000 + gy;
-			CINIExt::CurrentDocument->WriteString("CellTags", std::to_string(intKey).c_str(), lpTag);
+			MapObjects::SetCellTag(gx, gy, lpTag);
         }
     }
-
-    CMapData::Instance->UpdateFieldCelltagData(FALSE);
 }
 
 void CMapDataExt::UpdateTriggers()
 {
-	CMapDataExt::Triggers.clear();
-	FMap<FString> TagMap;
-	if (auto pSection = CINIExt::CurrentDocument().GetSection("Tags"))
-	{
-		for (auto& kvp : pSection->GetEntities())
-		{
-			auto tagAtoms = FString::SplitString(kvp.second);
-			if (tagAtoms.size() < 3) continue;
-			if (TagMap.find(tagAtoms[2]) == TagMap.end())
-				TagMap[tagAtoms[2]] = kvp.first;
-		}
-	}
-	if (auto pSection = CINIExt::CurrentDocument->GetSection("Triggers")) {
-		for (const auto& pair : pSection->GetEntities()) {
-			std::shared_ptr<Trigger> trigger(Trigger::create(pair.first, &TagMap));
-			if (!trigger) {
-				continue;
-			}
-			if (CMapDataExt::Triggers.find(pair.first) == CMapDataExt::Triggers.end()) {
-				CMapDataExt::Triggers[pair.first] = std::move(trigger);
-			}
-		}
-	}    
+	Logic::Current();
 	if (TriggerSort::Instance.IsVisible())
 	{
 		TriggerSort::Instance.LoadAllTriggers();
@@ -1100,49 +884,9 @@ void CMapDataExt::UpdateTriggers()
 	}
 }
 
-FString CMapDataExt::AddTrigger(std::shared_ptr<Trigger> trigger) {
-	if (!trigger) {
-		return "";
-	}
-	FString id = trigger->ID;
-	CMapDataExt::Triggers[id] = std::move(trigger);
-	return id;
-}
-
-FString CMapDataExt::AddTrigger(FString id) {
-	std::shared_ptr<Trigger> trigger(Trigger::create(id));
-
-	if (!trigger) {
-		return "";
-	}
-
-	CMapDataExt::Triggers[id] = std::move(trigger);
-	return id;
-}
-
-std::shared_ptr<Trigger> CMapDataExt::GetTrigger(FString id) {
-	auto it = CMapDataExt::Triggers.find(id);
-	if (it != Triggers.end()) {
-		return it->second;
-	}
-	return nullptr;
-}
-
-void CMapDataExt::DeleteTrigger(FString id)
+std::shared_ptr<Trigger> CMapDataExt::GetTrigger(FString id)
 {
-	auto it = CMapDataExt::Triggers.find(id);
-	if (it != CMapDataExt::Triggers.end()) {
-		CMapDataExt::Triggers.erase(it);
-	}
-}
-
-void CMapDataExt::ReloadTrigger(const FString& id)
-{
-	auto it = Triggers.find(id);
-	if (it != Triggers.end()) {
-		auto atoms = FString::SplitString(CINIExt::CurrentDocument->GetString("Triggers", id));
-		it->second->LoadFromMap(id, atoms);
-	}
+    return Logic::Current().Edit<Trigger>(id);
 }
 
 bool CMapDataExt::IsTileIntact(int x, int y, int startX, int startY, int right, int bottom)
@@ -1266,7 +1010,7 @@ void CMapDataExt::PlaceTileAt(int X, int Y, int index, int callType,
 		int width = CMapDataExt::TileData[index].Width;
 		int height = CMapDataExt::TileData[index].Height;
 		int startHeight = this->GetCellAt(X, Y)->Height;
-		bool isBridge = (tileData.TileSet == BridgeSet || tileData.TileSet == WoodBridgeSet);
+		const bool isBridge = IsBridgeTerrainTile(index);
 
 		int subIdx = 0;
 		switch (callType)
@@ -1383,8 +1127,7 @@ void CMapDataExt::PlaceTileAt(int X, int Y, int index, int callType,
 					&& InClipRect(cx, cy))
 				{
 					auto tileData = CMapDataExt::TileData[tile.TileIndex];
-					auto tileSet = tileData.TileSet;
-					bool isBridge = (tileSet == CMapDataExt::BridgeSet || tileSet == CMapDataExt::WoodBridgeSet);
+					const bool isBridge = IsBridgeTerrainTile(tile.TileIndex);
 
 					auto cell = this->GetCellAt(cx, cy);
 					cell->TileIndex = tile.TileIndex;
@@ -1565,6 +1308,7 @@ void CMapDataExt::PlaceWallAt(int dwPos, int overlay, int damageStage, bool firs
 
 int CMapDataExt::GetInfantryAt(int dwPos, int dwSubPos)
 {
+    if (dwPos < 0 || dwPos >= CMapData::Instance->CellDataCount) return -1;
 	if (dwSubPos < 0)
 	{
 		int i;
@@ -1573,15 +1317,8 @@ int CMapDataExt::GetInfantryAt(int dwPos, int dwSubPos)
 				return CMapData::Instance->CellDatas[dwPos].Infantry[i];
 		return -1;
 	}
-	if (dwSubPos == 4)
-		dwSubPos = 0;
-	else if (dwSubPos == 3)
-		dwSubPos = 2;
-	else if (dwSubPos == 2)
-		dwSubPos = 1;
-	else if (dwSubPos == 1)
-		dwSubPos = 0;
-	return CMapData::Instance->CellDatas[dwPos].Infantry[dwSubPos];
+	const int sub = MapObjects::InfantrySlot(dwSubPos);
+    return sub < 0 ? -1 : CMapData::Instance->CellDatas[dwPos].Infantry[sub];
 }
 
 void CMapDataExt::InitOreValue()
@@ -2020,149 +1757,9 @@ int CMapDataExt::GetRampIndex(int tileIndex, int rampType)
 	return CMapDataExt::TileSet_starts[RampBase] + rampType;
 }
 
-void CMapDataExt::UpdateFieldStructureData_Index(int iniIndex, ppmfc::CString value, bool refreshCenter)
-{
-	if (value == "")
-		value = CINIExt::CurrentDocument->GetValueAt("Structures", iniIndex);
-
-	int cellIndex = StructureIndexMap.size();
-	if (cellIndex > SHRT_MAX && !CIsoView::IsMouseMoving)
-	{
-		UpdateFieldStructureData_Optimized();
-	}
-	else
-	{
-		for (int i = 0; i < cellIndex; ++i)
-		{
-			if (CMapDataExt::StructureIndexMap[i] >= iniIndex)
-				CMapDataExt::StructureIndexMap[i]++;
-		}
-		StructureIndexMap.push_back(iniIndex);
-
-		CBuildingDataFS obj;
-		GetBuildingDataFS(value.GetString(), obj);
-
-		BuildingRenderData data;
-		data.HouseColor = Miscs::GetColorRef(obj.House);
-		data.ID = obj.TypeID;
-		data.Strength = std::clamp(atoi(obj.Health), 0, 256);
-		data.Y = atoi(obj.Y);
-		data.X = atoi(obj.X);
-		data.Facing = atoi(obj.Facing);
-		data.PowerUpCount = atoi(obj.Upgrades);
-		data.PowerUp1 = obj.Upgrade1;
-		data.PowerUp2 = obj.Upgrade2;
-		data.PowerUp3 = obj.Upgrade3;
-		data.poweredOn = obj.PoweredOn != "0";
-		CMapDataExt::BuildingRenderDatasFix.insert(CMapDataExt::BuildingRenderDatasFix.begin() + iniIndex, data);
-		CMapDataExt::BuildingDatasExt.insert(CMapDataExt::BuildingDatasExt.begin() + iniIndex, std::move(obj));
-
-		int X = data.X;
-		int Y = data.Y;
-		const int BuildingIndex = CMapDataExt::GetBuildingTypeIndex(data.ID);
-		const auto& DataExt = CMapDataExt::BuildingDataExts[BuildingIndex];
-		if (!DataExt.IsCustomFoundation())
-		{
-			for (int dy = 0; dy < DataExt.Width; ++dy)
-			{
-				for (int dx = 0; dx < DataExt.Height; ++dx)
-				{
-					const int x = X + dx;
-					const int y = Y + dy;
-					int coord = CMapData::Instance->GetCoordIndex(x, y);
-					if (coord < CMapData::Instance->CellDataCount)
-					{
-						auto pCell = CMapData::Instance->GetCellAt(coord);
-						CMapDataExt::GetCold(coord).Structures_insert(cellIndex, BuildingIndex);
-						pCell->Structure = cellIndex;
-						pCell->TypeListIndex = BuildingIndex;
-						if (!CMapDataExt::SkipUpdateMinimap)
-							CMapData::Instance->UpdateMapPreviewAt(x, y);
-					}
-				}
-			}
-		}
-		else
-		{
-			for (const auto& block : *DataExt.Foundations)
-			{
-				const int x = X + block.Y;
-				const int y = Y + block.X;
-				int coord = CMapData::Instance->GetCoordIndex(x, y);
-				if (coord < CMapData::Instance->CellDataCount)
-				{
-					auto pCell = CMapData::Instance->GetCellAt(coord);
-					CMapDataExt::GetCold(coord).Structures_insert(cellIndex, BuildingIndex);
-					pCell->Structure = cellIndex;
-					pCell->TypeListIndex = BuildingIndex;
-					if (!CMapDataExt::SkipUpdateMinimap)
-						CMapData::Instance->UpdateMapPreviewAt(x, y);
-				}
-			}
-		}
-
-		if (ExtConfigs::InGameDisplay_RemapableOverlay)
-		{
-			if (refreshCenter)
-			{
-				// wall buildings can't affect overlays
-				if (!Variables::RulesMap.GetBool(data.ID, "Wall"))
-					CMapDataExt::RemapableOverlay_AddBuilding(cellIndex, { X + DataExt.Height / 2, Y + DataExt.Width / 2 });
-			}
-			else
-			{
-				if (!Variables::RulesMap.GetBool(data.ID, "Wall"))
-					BuildingCenterCoords[cellIndex] = { X + DataExt.Height / 2, Y + DataExt.Width / 2 };
-			}
-		}
-	}
-}
-
 void CMapDataExt::UpdateFieldStructureData_Optimized()
 {
-	auto Map = &CMapData::Instance();
-	auto& fielddata_size = Map->CellDataCount;
-	auto& fielddata = Map->CellDatas;
-	BuildingCenterCoords.clear();
-	BuildingDatasExt.clear();
-
-	// Only cells that actually carry structures have an entry in the cold table.
-	for (auto it = CMapDataExt::CellDataExtColds.begin(); it != CMapDataExt::CellDataExtColds.end(); )
-	{
-		it->second.Structures.clear();
-		if (it->second.IsEmpty())
-			it = CMapDataExt::CellDataExtColds.erase(it);
-		else
-			++it;
-	}
-	int i = 0;
-	for (i = 0; i < fielddata_size; i++)
-	{
-		fielddata[i].Structure = -1;
-		fielddata[i].TypeListIndex = -1;
-	}
-	StructureIndexMap.clear();
-	BuildingRenderDatasFix.clear();
-	BuildingDatasExt.clear();
-	if (auto sec = CINIExt::CurrentDocument->GetSection("Structures"))
-	{
-		i = 0;
-		BuildingRenderDatasFix.reserve(sec->GetEntities().size());
-		BuildingDatasExt.reserve(sec->GetEntities().size());
-		for (const auto& data : sec->GetEntities())
-		{
-			UpdateFieldStructureData_Index(i, data.second, false);
-			i++;
-		}
-		if (ExtConfigs::InGameDisplay_RemapableOverlay)
-		{
-			RemapableOverlay_RefreshBuildingIndices();
-		}
-		if (CFinalSunDlgExt::CurrentLighting != 31000)
-		{		
-			LightingSourceTint::CalculateMapLamps();
-		}
-	}
+    MapObjects::UpdateFields(MapObjects::Kind::Building, false);
 }
 
 std::vector<int> CMapDataExt::GetStructureSize(ppmfc::CString structure)
@@ -2275,100 +1872,8 @@ bool CMapDataExt::IsValidTileSet(int tileset, bool allowToPlace)
 
 ppmfc::CString CMapDataExt::GetAvailableIndex(EIndexType type)
 {
-	if (!ExtConfigs::UseSeparateIndexing)
-		type = EIndexType::Generic;
-
-	auto v = VEHGuard(false);
-	auto& ini = CINIExt::CurrentDocument;
-	const int initNumber = 1000000;
-
-	const char* suffix = "";
-	switch (type) {
-	case EIndexType::Trigger:   suffix = "TR"; break;
-	case EIndexType::Tag:       suffix = "TG"; break;
-	case EIndexType::Script:    suffix = "SC"; break;
-	case EIndexType::Team:      suffix = "TM"; break;
-	case EIndexType::TaskForce: suffix = "TF"; break;
-	case EIndexType::AITrigger: suffix = "AT"; break;
-	default: break;
-	}
-
-	struct SectionInfo { const char* name; bool idIsKey; };
-	const std::vector<SectionInfo> allSections = {
-		{"ScriptTypes", false}, {"TaskForces", false}, {"TeamTypes", false},
-		{"Triggers", true},     {"Events", true},     {"Tags", true},
-		{"Actions", true},      {"AITriggerTypes", true}
-	};
-
-	std::unordered_set<std::string> usedIDs;
-	int maxID = 0;
-
-	auto extractNumber = [suffix](const std::string& id) -> int {
-		if (suffix && *suffix) {
-			size_t dash = id.find('-');
-			if (dash != std::string::npos) {
-				if (id.substr(dash + 1) != suffix)
-					return -1;
-				try { return std::stoi(id.substr(0, dash)); }
-				catch (...) { return -1; }
-			}
-		}
-		else {
-			if (id.find('-') == std::string::npos) {
-				try { return std::stoi(id); }
-				catch (...) { return -1; }
-			}
-		}
-		return -1;
-	};
-
-	for (const auto& sec : allSections) {
-		if (auto pSection = ini->GetSection(sec.name)) {
-			for (const auto& [k, v] : pSection->GetEntities()) {
-				std::string id = sec.idIsKey ? k.GetString() : v.GetString();
-				usedIDs.insert(id);
-				int val = extractNumber(id);
-				if (val >= 0) maxID = std::max(maxID, val);
-			}
-		}
-		for (const auto& [section, _] : ini->Dict) {
-			usedIDs.insert(section.GetString());
-		}
-	}
-
-	if (ExtConfigs::UseSequentialIndexing) {
-		int nextID = (maxID >= initNumber) ? maxID + 1 : initNumber;
-		char idBuffer[9];
-		while (true) {
-			std::sprintf(idBuffer, "%08d", nextID);
-			std::string fullID = idBuffer;
-			if (suffix && *suffix) {
-				fullID += "-";
-				fullID += suffix;
-			}
-			if (usedIDs.find(fullID) == usedIDs.end()) {
-				return fullID.c_str();
-			}
-			++nextID;
-		}
-	}
-
-	int candidate = initNumber;
-	char idBuffer[9];
-	while (true) {
-		std::sprintf(idBuffer, "%08d", candidate);
-		std::string fullID = idBuffer;
-		if (suffix && *suffix) {
-			fullID += "-";
-			fullID += suffix;
-		}
-		if (usedIDs.find(fullID) == usedIDs.end() && !ini->SectionExists(fullID.c_str())) {
-			return fullID.c_str();
-		}
-		++candidate;
-	}
-
-	return "";
+    const auto kind = ExtConfigs::UseSeparateIndexing ? static_cast<Logic::Kind>(type) : Logic::Kind::Count;
+    return Logic::Current().AvailableID(kind, ExtConfigs::UseSequentialIndexing);
 }
 
 void CMapDataExt::UpdateMapSectionIndicies(const ppmfc::CString& lpSection)
@@ -2564,6 +2069,13 @@ OverlayTypeData CMapDataExt::GetOverlayTypeData(WORD index)
 	return ret;
 }
 
+void CMapDataExt::UpdateExtraLighting()
+{
+	ExtraUnitLight = Variables::RulesMap.GetSingle("AudioVisual", "ExtraUnitLight", 0.2f);
+	ExtraInfantryLight = Variables::RulesMap.GetSingle("AudioVisual", "ExtraInfantryLight", 0.2f);
+	ExtraAircraftLight = Variables::RulesMap.GetSingle("AudioVisual", "ExtraAircraftLight", 0.2f);
+}
+
 int CMapDataExt::GetBuildingTypeIndex(const FString& ID)
 {
 	auto itr = BuildingTypes.find(ID);
@@ -2574,34 +2086,98 @@ int CMapDataExt::GetBuildingTypeIndex(const FString& ID)
 	return itr->second;
 }
 
+MapFormat::PlayerStartCells CMapDataExt::ReadPlayerWaypointCells(CINI& ini)
+{
+	MapFormat::PlayerStartCells cells{};
+    const auto& waypoints = MapObjects::Objects(MapObjects::Kind::Waypoint);
+    if (&ini == &CINIExt::CurrentDocument && waypoints.Loaded())
+    {
+        for (int id = 0; id < MapFormat::Vera20kMaxPlayerStarts; ++id)
+            if (const auto* obj = waypoints.Find(std::to_string(id)))
+                cells[id] = std::max(0, obj->PackedCell());
+        return cells;
+    }
+	if (auto* section = ini.GetSection("Waypoints"))
+	{
+		FString key;
+		for (int id = 0; id < MapFormat::Vera20kMaxPlayerStarts; ++id)
+		{
+			key.Format("%d", id);
+			cells[id] = std::max(0, section->GetInteger(key));
+		}
+	}
+	return cells;
+}
+
+int CMapDataExt::GetPlayerWaypointLimit()
+{
+	if (!ExtConfigs::Vera20kPlayerLocations
+		|| CMapData::Instance->MapWidthPlusHeight > MapFormat::Vera20kMaxSpan)
+		return MapFormat::OriginalPlayerStarts;
+	return MapFormat::PlayerStartLimit(CINIExt::CurrentDocument->GetInteger("Basic", "MaxPlayers"));
+}
+
+int CMapDataExt::FirstOrdinaryWaypoint()
+{
+	return std::max(MapFormat::OriginalPlayerStarts, GetPlayerWaypointLimit());
+}
+
+void CMapDataExt::RedrawWaypointAt(int packedCell)
+{
+	auto& map = CMapData::Instance();
+	if (packedCell <= 0 || !map.FieldDataAllocated || !map.IsMultiOnly())
+		return;
+
+	const int x = packedCell / MapFormat::PackedCellBase;
+	const int y = packedCell % MapFormat::PackedCellBase;
+	if (!map.IsCoordInMap(x, y))
+		return;
+
+	for (int dx = -1; dx <= 1; ++dx)
+		for (int dy = -1; dy <= 1; ++dy)
+			if (map.IsCoordInMap(x + dx, y + dy))
+				map.UpdateMapPreviewAt(x + dx, y + dy);
+}
+
+void CMapDataExt::RedrawPlayerWaypoints(const MapFormat::PlayerStartCells* previous)
+{
+	if (!CMapData::Instance->FieldDataAllocated || !CMapData::Instance->IsMultiOnly() || SkipUpdateMinimap)
+		return;
+
+	if (previous)
+		for (const int cell : *previous)
+			RedrawWaypointAt(cell);
+	for (const int cell : ReadPlayerWaypointCells(CINIExt::CurrentDocument()))
+		RedrawWaypointAt(cell);
+
+	// Update() also changes the floating minimap's window state.
+	if (const auto window = CFinalSunDlg::Instance->MyViewFrame.Minimap.GetSafeHwnd())
+		::InvalidateRect(window, nullptr, FALSE);
+}
+
 int CMapDataExt::GetPlayerLocationCountAtCell(int x, int y)
 {
 	auto pThis = GetExtension();
 	if (!pThis->IsMultiOnly())
 		return 0;
+	const int span = pThis->MapWidthPlusHeight;
 	int count = 0;
-	for (int i = 0; i < 8; ++i)
+	int limit = 0;
+	for (int wx = std::max(0, x - 2); wx <= std::min(span - 1, x + 1); ++wx)
 	{
-		FString key;
-		key.Format("%d", i);
-		if (CINIExt::CurrentDocument->KeyExists("Waypoints", key))
+		for (int wy = std::max(0, y - 2); wy <= std::min(span - 1, y + 1); ++wy)
 		{
-			auto value = CINIExt::CurrentDocument->GetInteger("Waypoints", key);
-			if (value >= 0)
-			{
-				int wx = value / 1000;
-				int wy = value % 1000;
-				for (int lx = wx - 1; lx < wx + 3; ++lx)
-				{
-					for (int ly = wy - 1; ly < wy + 3; ++ly)
-					{
-						if (lx == x && ly == y)
-						{
-							count++;
-						}
-					}
-				}
-			}
+			const int index = pThis->GetCellAt(wx, wy)->Waypoint;
+			if (index < 0)
+				continue;
+			const auto* waypoint = MapObjects::Objects(MapObjects::Kind::Waypoint).At(index);
+			if (!waypoint || waypoint->Key.empty())
+				continue;
+			if (limit == 0)
+				limit = GetPlayerWaypointLimit();
+			const int id = waypoint->KeyNumber;
+			if (id >= 0 && id < limit)
+				++count;
 		}
 	}
 	return count;
@@ -2648,307 +2224,60 @@ std::unique_ptr<TerrainRecord> CMapDataExt::MakeTerrainRecord(int left, int top,
 	return std::move(data);
 }
 
-namespace
+void TerrainRecord::record(int left, int top, int right, int bottom, bool exactGround)
 {
-	// A cell is only skipped when every field captured by a TerrainRecord equals
-	// its empty value. TileIndex 0 and 0xFFFF are equivalent empties here.
-	inline bool IsDefaultTerrainCell(const CellData* cell, WORD newOverlay)
-	{
-		return cell->Height == 0
-			&& cell->TileIndexHiPart == 0
-			&& cell->TileSubIndex == 0
-			&& cell->IceGrowth == 0
-			&& (cell->TileIndex == 0 || cell->TileIndex == 0xFFFF)
-			&& newOverlay == 0xFFFF
-			&& cell->OverlayData == 0
-			&& cell->Flag.AltIndex == 0;
-	}
-
-	inline int PopCountByte(BYTE value)
-	{
-		int count = 0;
-		while (value)
-		{
-			count += value & 1;
-			value >>= 1;
-		}
-		return count;
-	}
-}
-
-void TerrainRecord::record(int left, int top, int right, int bottom)
-{
-	auto pThis = CMapDataExt::GetExtension();
-
-	if (left < 0) left = 0;
-	if (top < 0) top = 0;
-	if (right > pThis->MapWidthPlusHeight) right = pThis->MapWidthPlusHeight;
-	if (bottom > pThis->MapWidthPlusHeight) bottom = pThis->MapWidthPlusHeight;
-
-	if (right == 0) right = pThis->MapWidthPlusHeight;
-	if (bottom == 0) bottom = pThis->MapWidthPlusHeight;
-
-	const int width = right - left;
-	const int height = bottom - top;
-
-	this->left = left;
-	this->top = top;
-	this->right = right;
-	this->bottom = bottom;
-
-	this->data.clear();
-	this->compressed = false;
-
-	if (width <= 0 || height <= 0)
-		return;
-
-	const int size = width * height;
-	const int bitmapBytes = (size + 7) / 8;
-
-	// Pass 1: mark the non-default cells that have to be stored.
-	std::vector<BYTE> bitmap(bitmapBytes, 0);
-	int defaultCount = 0;
-	int outOfMapCount = 0;
-	for (int i = 0; i < width; i++)
-	{
-		for (int e = 0; e < height; e++)
-		{
-			const int x = left + i;
-			const int y = top + e;
-			// Cells outside the map are neither recorded nor restored.
-			if (!pThis->IsCoordInMap(x, y))
-			{
-				++outOfMapCount;
-				continue;
-			}
-
-			const int pos_w = i + e * width;
-			const int pos_r = x + y * pThis->MapWidthPlusHeight;
-			const auto cell = pThis->GetCellAt(pos_r);
-			const auto& cellExt = pThis->CellDataExts[pos_r];
-			if (IsDefaultTerrainCell(cell, cellExt.NewOverlay))
-				++defaultCount;
-			else
-				bitmap[pos_w >> 3] |= static_cast<BYTE>(1u << (pos_w & 7));
-		}
-	}
-
-	const int storedCount = size - defaultCount - outOfMapCount;
-
-	// Pass 2: gather the stored cells into structure-of-arrays planes.
-	std::vector<BYTE> packed(static_cast<size_t>(bitmapBytes) + static_cast<size_t>(storedCount) * 11);
-	if (bitmapBytes > 0)
-		memcpy(packed.data(), bitmap.data(), static_cast<size_t>(bitmapBytes));
-
-	BYTE* pHeight = packed.data() + bitmapBytes;
-	BYTE* pMapData = pHeight + storedCount;                                  // WORD
-	BYTE* pSubTile = pMapData + static_cast<size_t>(storedCount) * 2;
-	BYTE* pMapData2 = pSubTile + storedCount;
-	BYTE* pGround = pMapData2 + storedCount;                                 // WORD
-	BYTE* pOverlay = pGround + static_cast<size_t>(storedCount) * 2;         // WORD
-	BYTE* pOverlayData = pOverlay + static_cast<size_t>(storedCount) * 2;
-	BYTE* pRND = pOverlayData + storedCount;
-
-	int k = 0;
-	for (int i = 0; i < width; i++)
-	{
-		for (int e = 0; e < height; e++)
-		{
-			const int pos_w = i + e * width;
-			if (!(bitmap[pos_w >> 3] & (1u << (pos_w & 7))))
-				continue;
-
-			const int pos_r = left + i + (top + e) * pThis->MapWidthPlusHeight;
-			const auto cell = pThis->GetCellAt(pos_r);
-			const auto& cellExt = pThis->CellDataExts[pos_r];
-
-			const WORD mapData = cell->TileIndexHiPart;
-			const WORD ground = cell->TileIndex;
-			const WORD overlay = cellExt.NewOverlay;
-
-			pHeight[k] = cell->Height;
-			memcpy(pMapData + static_cast<size_t>(k) * 2, &mapData, 2);
-			pSubTile[k] = cell->TileSubIndex;
-			pMapData2[k] = cell->IceGrowth;
-			memcpy(pGround + static_cast<size_t>(k) * 2, &ground, 2);
-			memcpy(pOverlay + static_cast<size_t>(k) * 2, &overlay, 2);
-			pOverlayData[k] = cell->OverlayData;
-			pRND[k] = static_cast<BYTE>(cell->Flag.AltIndex);
-			++k;
-		}
-	}
-
-	// Keep the raw packing when compression would not shrink it.
-	const int packedSize = static_cast<int>(packed.size());
-	std::string compressedData = lzo::compress(packed.data(), packedSize);
-	if (static_cast<int>(compressedData.size()) < packedSize)
-	{
-		this->data.assign(compressedData.begin(), compressedData.end());
-		this->compressed = true;
-	}
-	else
-	{
-		this->data = std::move(packed);
-		this->compressed = false;
-	}
+    const TerrainRecordView view{CMapData::Instance(), CMapDataExt::CellDataExts,
+        CMapDataExt::NewOverlay, CMapDataExt::NewOverlayData, CMapDataExt::X_PLUS_Y_LIMIT};
+    record(view, left, top, right, bottom, exactGround);
 }
 
 void TerrainRecord::recover()
 {
-	auto pThis = CMapDataExt::GetExtension();
-
-	const int left = this->left;
-	const int top = this->top;
-	const int width = this->right - left;
-	const int height = this->bottom - top;
-
-	if (width <= 0 || height <= 0)
-		return;
-
-	const int size = width * height;
-	const int bitmapBytes = (size + 7) / 8;
-
-	// Reuse a thread-local buffer to avoid a large allocation on every undo/redo.
-	static thread_local std::vector<BYTE> decompressBuffer;
-	const BYTE* blob = nullptr;
-	int blobSize = 0;
-
-	if (this->compressed)
-	{
-		const int maxSize = bitmapBytes + size * 11;
-		decompressBuffer.resize(maxSize);
-		const int written = lzo::decompressTo(decompressBuffer.data(), maxSize,
-			this->data.data(), static_cast<int>(this->data.size()));
-		if (written < 0)
-		{
-			Logger::Error("[History] TerrainRecord::recover failed to decompress %d bytes\n",
-				static_cast<int>(this->data.size()));
-			return;
-		}
-		blob = decompressBuffer.data();
-		blobSize = written;
-	}
-	else
-	{
-		blob = this->data.data();
-		blobSize = static_cast<int>(this->data.size());
-	}
-
-	if (blobSize < bitmapBytes)
-	{
-		Logger::Error("[History] TerrainRecord::recover corrupted record (%d < %d)\n",
-			blobSize, bitmapBytes);
-		return;
-	}
-
-	const BYTE* bitmap = blob;
-	int storedCount = 0;
-	for (int b = 0; b < bitmapBytes; ++b)
-		storedCount += PopCountByte(bitmap[b]);
-
-	const int expectedSize = bitmapBytes + storedCount * 11;
-	if (blobSize != expectedSize)
-	{
-		Logger::Error("[History] TerrainRecord::recover size mismatch (%d != %d)\n",
-			blobSize, expectedSize);
-		return;
-	}
-
-	const BYTE* pHeight = blob + bitmapBytes;
-	const BYTE* pMapData = pHeight + storedCount;                            // WORD
-	const BYTE* pSubTile = pMapData + static_cast<size_t>(storedCount) * 2;
-	const BYTE* pMapData2 = pSubTile + storedCount;
-	const BYTE* pGround = pMapData2 + storedCount;                           // WORD
-	const BYTE* pOverlay = pGround + static_cast<size_t>(storedCount) * 2;   // WORD
-	const BYTE* pOverlayData = pOverlay + static_cast<size_t>(storedCount) * 2;
-	const BYTE* pRND = pOverlayData + storedCount;
-
-	int k = 0;
-	for (int i = 0; i < width; i++)
-	{
-		for (int e = 0; e < height; e++)
-		{
-			const int x = left + i;
-			const int y = top + e;
-			// Cells outside the map were never recorded, so leave them untouched.
-			if (!pThis->IsCoordInMap(x, y))
-				continue;
-
-			const int pos_r = i + e * width;
-			const int pos_w = x + y * pThis->MapWidthPlusHeight;
-			auto cell = pThis->GetCellAt(pos_w);
-			auto& cellExt = pThis->CellDataExts[pos_w];
-
-			BYTE cellHeight, cellSubTile, cellMapData2, cellOverlayData, cellRnd;
-			WORD cellMapData, cellGround, cellOverlay;
-
-			if (bitmap[pos_r >> 3] & (1u << (pos_r & 7)))
-			{
-				cellHeight = pHeight[k];
-				memcpy(&cellMapData, pMapData + static_cast<size_t>(k) * 2, 2);
-				cellSubTile = pSubTile[k];
-				cellMapData2 = pMapData2[k];
-				memcpy(&cellGround, pGround + static_cast<size_t>(k) * 2, 2);
-				memcpy(&cellOverlay, pOverlay + static_cast<size_t>(k) * 2, 2);
-				cellOverlayData = pOverlayData[k];
-				cellRnd = pRND[k];
-				++k;
-			}
-			else
-			{
-				cellHeight = 0;
-				cellMapData = 0;
-				cellSubTile = 0;
-				cellMapData2 = 0;
-				cellGround = 0xFFFF;
-				cellOverlay = 0xFFFF;
-				cellOverlayData = 0;
-				cellRnd = 0;
-			}
-
-			const bool overlayChanged = cellExt.NewOverlay != cellOverlay || cell->OverlayData != cellOverlayData;
-			const bool terrainChanged =
-				cell->Height != cellHeight
-				|| cell->TileIndexHiPart != cellMapData
-				|| cell->TileSubIndex != cellSubTile
-				|| cell->IceGrowth != cellMapData2
-				|| cell->TileIndex != cellGround
-				|| static_cast<BYTE>(cell->Flag.AltIndex) != cellRnd;
-
-			cell->Height = cellHeight;
-			cell->TileIndexHiPart = cellMapData;
-			cell->TileSubIndex = cellSubTile;
-			cell->IceGrowth = cellMapData2;
-			cell->TileIndex = cellGround;
-
-			if (overlayChanged)
-			{
-				pThis->DeleteTiberium(std::min(cellExt.NewOverlay, (word)0xFF), cell->OverlayData);
-				cellExt.NewOverlay = cellOverlay;
-				cell->Overlay = std::min(cellOverlay, (word)0xFF);
-				cell->OverlayData = cellOverlayData;
-				CMapDataExt::NewOverlay[e + i * CMapDataExt::X_PLUS_Y_LIMIT] = cellOverlay;
-				CMapDataExt::NewOverlayData[e + i * CMapDataExt::X_PLUS_Y_LIMIT] = cellOverlayData;
-				pThis->AddTiberium(std::min(cellExt.NewOverlay, (word)0xFF), cell->OverlayData);
-			}
-
-			cell->Flag.AltIndex = cellRnd;
-
-			if (terrainChanged || overlayChanged)
-				pThis->UpdateMapPreviewAt(left + i, top + e);
-		}
-	}
+    const TerrainRecordView view{CMapData::Instance(), CMapDataExt::CellDataExts,
+        CMapDataExt::NewOverlay, CMapDataExt::NewOverlayData, CMapDataExt::X_PLUS_Y_LIMIT,
+        &CMapDataExt::IsBridgeTerrainTile};
+    recover(view);
 }
 
-void ObjectRecord::record(int recordType)
+void ObjectRecord::RecordChanges(int flags)
 {
-	if (!ExtConfigs::UndoRedo_RecordObjects)
-		return;
-	recordFlags = recordType;
-	auto& ini = CMapData::Instance->INI;
-	auto recordIniValue = [&ini](const char* lpName, std::vector<FString>& list)
-		{
-			if (auto pSection = ini.GetSection(lpName))
+    for (auto& pool : MapObjects::Current())
+    {
+        const auto i = MapObjects::Index(pool.Type());
+        const int flag = MapObjects::HistoryFlags[i];
+        if (!(flags & flag) || (recordedFlages & flag)) continue;
+        if (exactObjectSections)
+        {
+            MapObjects::Flush(pool.Type());
+            objectSections.Record(CMapData::Instance->INI, MapObjects::Section(pool.Type()));
+        }
+        objectChanges[i] = pool.Record();
+        recordedFlages |= flag;
+    }
+}
+
+void ObjectRecord::record(int recordType, bool exactObjects)
+{
+    if (!exactObjects && !ExtConfigs::UndoRedo_RecordObjects)
+        return;
+    exactObjectSections = exactObjects;
+    objectSections = {};
+    recordedFlages = 0;
+    objectChanges = {};
+    recordFlags = recordType;
+    auto& ini = CMapData::Instance->INI;
+    // Transactional edits preserve the actual INI rows, including empty sections and keys.
+    const auto recordExact = [&](const char* name) {
+        if (!exactObjectSections)
+            return false;
+        objectSections.Record(ini, name);
+        return true;
+    };
+    auto recordIniValue = [&ini, &recordExact](const char* lpName, std::vector<FString>& list)
+        {
+            if (recordExact(lpName))
+                return;
+            if (auto pSection = ini.GetSection(lpName))
 			{
 				for (const auto& [key, value] : pSection->GetEntities())
 				{
@@ -2966,75 +2295,36 @@ void ObjectRecord::record(int recordType)
 				}
 			}
 		};
-	bool recordEditedMark = false;
-	if (recordType & RecordType::Building)
-	{
-		recordIniValue("Structures", BuildingList);
-		recordedFlages |= RecordType::Building;
-		recordEditedMark = true;
-	}
-	if (recordType & RecordType::Unit)
-	{
-		recordIniValue("Units", UnitList);
-		recordedFlages |= RecordType::Unit;
-		recordEditedMark = true;
-	}
-	if (recordType & RecordType::Aircraft)
-	{
-		recordIniValue("Aircraft", AircraftList);
-		recordedFlages |= RecordType::Aircraft;
-		recordEditedMark = true;
-	}
-	if (recordType & RecordType::Infantry)
-	{
-		recordIniValue("Infantry", InfantryList);
-		recordedFlages |= RecordType::Infantry;
-		recordEditedMark = true;
-	}
-	if (recordEditedMark && CIsoViewExt::DrawPropertyBrushMark)
-	{
-		DrawEditedMarkList = CIsoViewExt::DrawEditedMarks;
-	}
-	if (recordType & RecordType::Terrain)
-	{
-		recordedFlages |= RecordType::Terrain;
-		FString key;
-		for (const auto& terrain : CMapData::Instance->TerrainDatas)
-		{
-			if (!terrain.Flag)
-			{
-				key.Format("%04d", terrain.Y * 1000 + terrain.X);
-				TerrainList[key] = terrain.TypeID;
-			}	
-		}
-	}
-	if (recordType & RecordType::Smudge)
+	RecordChanges(recordType);
+    if ((recordType & MinimapObjects::All) && CIsoViewExt::DrawPropertyBrushMark)
+        DrawEditedMarkList = CIsoViewExt::DrawEditedMarks;
+    if (recordType & RecordType::Smudge)
 	{
 		recordedFlages |= RecordType::Smudge;
-		FString value;
-		for (const auto& smudge : CMapData::Instance->SmudgeDatas)
-		{
-			if (!smudge.Flag)
-			{
-				value.Format("%s,%d,%d,0", smudge.TypeID, smudge.X, smudge.Y);
-				SmudgeList.push_back(value);
-			}
-		}
+        if (!recordExact("Smudge"))
+        {
+            FString value;
+            for (const auto& smudge : CMapData::Instance->SmudgeDatas)
+            {
+                if (!smudge.Flag)
+                {
+                    value.Format("%s,%d,%d,0", smudge.TypeID, smudge.X, smudge.Y);
+                    SmudgeList.push_back(value);
+                }
+            }
+        }
 	}
 	if (recordType & RecordType::Tunnel)
 	{
 		recordedFlages |= RecordType::Tunnel;
 		recordIniValue("Tubes", TunnelList);
 	}
-	if (recordType & RecordType::Waypoint)
+	if (recordType & RecordType::MaxPlayers)
 	{
-		recordedFlages |= RecordType::Waypoint;
-		recordIniMap("Waypoints", WaypointList);
-	}
-	if (recordType & RecordType::Celltag)
-	{
-		recordedFlages |= RecordType::Celltag;
-		recordIniMap("CellTags", CelltagList);
+		recordedFlages |= RecordType::MaxPlayers;
+		MaxPlayersValue.reset();
+		if (ini.KeyExists("Basic", "MaxPlayers"))
+			MaxPlayersValue = ini.GetString("Basic", "MaxPlayers");
 	}
 	if (recordType & RecordType::Annotation)
 	{
@@ -3119,40 +2409,10 @@ void ObjectRecord::appendRecord(int recordType)
 				}
 			}
 		};
-	if (recordType & RecordType::Building && !(recordedFlages & RecordType::Building))
-	{
-		recordIniValue("Structures", BuildingList);
-		recordedFlages |= RecordType::Building;
-	}
-	if (recordType & RecordType::Unit && !(recordedFlages & RecordType::Unit))
-	{
-		recordIniValue("Units", UnitList);
-		recordedFlages |= RecordType::Unit;
-	}
-	if (recordType & RecordType::Aircraft && !(recordedFlages & RecordType::Aircraft))
-	{
-		recordIniValue("Aircraft", AircraftList);
-		recordedFlages |= RecordType::Aircraft;
-	}
-	if (recordType & RecordType::Infantry && !(recordedFlages & RecordType::Infantry))
-	{
-		recordIniValue("Infantry", InfantryList);
-		recordedFlages |= RecordType::Infantry;
-	}
-	if (recordType & RecordType::Terrain && !(recordedFlages & RecordType::Terrain))
-	{
-		recordedFlages |= RecordType::Terrain;
-		FString key;
-		for (const auto& terrain : CMapData::Instance->TerrainDatas)
-		{
-			if (!terrain.Flag)
-			{
-				key.Format("%04d", terrain.Y * 1000 + terrain.X);
-				TerrainList[key] = terrain.TypeID;
-			}
-		}
-	}
-	if (recordType & RecordType::Smudge && !(recordedFlages & RecordType::Smudge))
+	if (!(recordedFlages & MinimapObjects::All) && (recordType & MinimapObjects::All) && CIsoViewExt::DrawPropertyBrushMark)
+        DrawEditedMarkList = CIsoViewExt::DrawEditedMarks;
+    RecordChanges(recordType);
+    if (recordType & RecordType::Smudge && !(recordedFlages & RecordType::Smudge))
 	{
 		recordedFlages |= RecordType::Smudge;
 		FString value;
@@ -3170,15 +2430,11 @@ void ObjectRecord::appendRecord(int recordType)
 		recordedFlages |= RecordType::Tunnel;
 		recordIniValue("Tubes", TunnelList);
 	}
-	if (recordType & RecordType::Waypoint && !(recordedFlages & RecordType::Waypoint))
+	if (recordType & RecordType::MaxPlayers && !(recordedFlages & RecordType::MaxPlayers))
 	{
-		recordedFlages |= RecordType::Waypoint;
-		recordIniMap("Waypoints", WaypointList);
-	}
-	if (recordType & RecordType::Celltag && !(recordedFlages & RecordType::Celltag))
-	{
-		recordedFlages |= RecordType::Celltag;
-		recordIniMap("CellTags", CelltagList);
+		recordedFlages |= RecordType::MaxPlayers;
+		if (ini.KeyExists("Basic", "MaxPlayers"))
+			MaxPlayersValue = ini.GetString("Basic", "MaxPlayers");
 	}
 	if (recordType & RecordType::Annotation && !(recordedFlages & RecordType::Annotation))
 	{
@@ -3239,14 +2495,19 @@ void ObjectRecord::appendRecord(int recordType)
 
 void ObjectRecord::recover()
 {
-	if (!ExtConfigs::UndoRedo_RecordObjects)
-		return;
+    if (!exactObjectSections && !ExtConfigs::UndoRedo_RecordObjects)
+        return;
 
-	auto& map = CMapData::Instance;
-	auto& ini = map->INI;
-	auto recoverIniValue = [&ini](const char* lpName, std::vector<FString>& list)
-		{
-			ini.DeleteSection(lpName);
+    auto& map = CMapData::Instance;
+    auto& ini = map->INI;
+    const auto restoreExact = [&](const char* name) {
+        return objectSections.RestoreSection(ini, name);
+    };
+    auto recoverIniValue = [&ini, &restoreExact](const char* lpName, std::vector<FString>& list)
+        {
+            if (restoreExact(lpName))
+                return;
+            ini.DeleteSection(lpName);
 			if (list.empty())
 				return;
 			auto pSection = ini.AddSection(lpName);
@@ -3269,52 +2530,22 @@ void ObjectRecord::recover()
 				ini.WriteString(pSection, key, value);
 			}
 		};
-	bool recoverEditedMark = false;
-	if (recordFlags & RecordType::Building)
+	for (auto& pool : MapObjects::Current())
+    {
+        const auto i = MapObjects::Index(pool.Type());
+        if (!objectChanges[i]) continue;
+        pool.Restore(objectChanges[i]);
+        if (exactObjectSections)
+        {
+            MapObjects::Flush(pool.Type());
+            restoreExact(MapObjects::Section(pool.Type()));
+        }
+    }
+    if ((recordFlags & MinimapObjects::All) && CIsoViewExt::DrawPropertyBrushMark)
+        CIsoViewExt::DrawEditedMarks = DrawEditedMarkList;
+    if (recordFlags & RecordType::Smudge)
 	{
-		recoverIniValue("Structures", BuildingList);
-		CMapDataExt::UpdateFieldStructureData_RedrawMinimap();
-		if (CFinalSunDlgExt::CurrentLighting != 31000)
-			LightingSourceTint::CalculateMapLamps();
-		recoverEditedMark = true;
-	}
-	if (recordFlags & RecordType::Unit)
-	{
-		recoverIniValue("Units", UnitList);
-		CMapDataExt::UpdateFieldUnitData_RedrawMinimap();
-		recoverEditedMark = true;
-	}
-	if (recordFlags & RecordType::Aircraft)
-	{
-		recoverIniValue("Aircraft", AircraftList);
-		CMapDataExt::UpdateFieldAircraftData_RedrawMinimap();
-		recoverEditedMark = true;
-	}
-	if (recordFlags & RecordType::Infantry)
-	{
-		recoverIniValue("Infantry", InfantryList);
-		CMapDataExt::UpdateFieldInfantryData_RedrawMinimap();
-		recoverEditedMark = true;
-	}
-	if (recoverEditedMark && CIsoViewExt::DrawPropertyBrushMark)
-	{
-		CIsoViewExt::DrawEditedMarks = DrawEditedMarkList;
-	}
-	if (recordFlags & RecordType::Terrain)
-	{
-		if (TerrainList.empty())
-		{		
-			for (int i = 0; i < map->TerrainDatas.size(); ++i)
-			{
-				map->DeleteTerrainData(i);
-			}
-		}
-		recoverIniMap("Terrain", TerrainList);
-		map->UpdateFieldTerrainData(false);
-	}
-	if (recordFlags & RecordType::Smudge)
-	{
-		if (SmudgeList.empty())
+		if (!exactObjectSections && SmudgeList.empty())
 		{
 			for (int i = 0; i < map->SmudgeDatas.size(); ++i)
 			{
@@ -3329,39 +2560,16 @@ void ObjectRecord::recover()
 		recoverIniValue("Tubes", TunnelList);
 		map->UpdateFieldTubeData(false);
 	}
-	if (recordFlags & RecordType::Waypoint)
+	if (recordFlags & RecordType::MaxPlayers)
 	{
-		std::map<int, FString> oriWps;
-		if (map->IsMultiOnly())
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("Waypoints"))
-				for (const auto& data : pSection->GetEntities())
-					oriWps[atoi(data.first)] = data.second;
-		recoverIniMap("Waypoints", WaypointList);
-		if (map->IsMultiOnly())
-		{
-			for (int i = 0; i < map->CellDataCount; ++i)
-				map->CellDatas[i].Waypoint = -1;
-			for (const auto& data : oriWps)
-			{
-				if (data.first < 8)
-				{
-					int x = atoi(data.second) / 1000;
-					int y = atoi(data.second) % 1000;
-					int k, l;
-					for (k = -1; k < 2; k++)
-						for (l = -1; l < 2; l++)
-							map->UpdateMapPreviewAt(x + k, y + l);
-				}
-			}
-		}
-		map->UpdateFieldWaypointData(false);
+		if (MaxPlayersValue)
+			CINIExt::CurrentDocument->WriteString("Basic", "MaxPlayers", *MaxPlayersValue);
+		else
+			CINIExt::CurrentDocument->DeleteKey("Basic", "MaxPlayers");
 	}
-	if (recordFlags & RecordType::Celltag)
-	{
-		recoverIniMap("CellTags", CelltagList);
-		map->UpdateFieldCelltagData(false);
-	}
-	if (recordFlags & RecordType::Annotation)
+	if (recordFlags & (RecordType::Waypoint | RecordType::MaxPlayers))
+        CMapDataExt::RedrawPlayerWaypoints();
+    if (recordFlags & RecordType::Annotation)
 	{
 		recoverIniMap("Annotations", AnnotationList);
 		CMapDataExt::UpdateAnnotation();
@@ -3457,13 +2665,14 @@ void ObjectRecord::recover()
 		map->UpdateFieldBasenodeData(false);
 	}
 
+    objectSections.RestoreOrder(ini);
 	CFinalSunDlg::Instance->MyViewFrame.Minimap.RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
 }
 
-void MixedRecord::record(int left, int top, int right, int bottom, int recordType)
+void MixedRecord::record(int left, int top, int right, int bottom, int recordType, bool exactObjects)
 {
-	this->terrain.record(left, top, right, bottom);
-	this->object.record(recordType);
+    this->terrain.record(left, top, right, bottom, exactObjects);
+    this->object.record(recordType, exactObjects);
 }
 
 void MixedRecord::recover()
@@ -3504,7 +2713,15 @@ ObjectRecord* CMapDataExt::MakeObjectRecord(int recordType, bool recordOnce)
 
 void CMapDataExt::MakeMixedRecord(int left, int top, int right, int bottom, int recordType)
 {
-	auto pThis = GetExtension();
+    auto record = std::make_unique<MixedRecord>();
+    record->record(left, top, right, bottom, recordType);
+    UndoRedoDatas.reserve(UndoRedoDatas.size() + 1);
+    CommitMixedRecord(std::move(record));
+}
+
+void CMapDataExt::CommitHistory(std::unique_ptr<HistoryRecord> record)
+{
+    auto pThis = GetExtension();
 	// always erase following
 	pThis->UndoRedoDatas.resize(pThis->UndoRedoDataIndex + 1);
 
@@ -3514,7 +2731,7 @@ void CMapDataExt::MakeMixedRecord(int left, int top, int right, int bottom, int 
 	}
 
 	pThis->UndoRedoDataIndex = pThis->UndoRedoDatas.size();
-	pThis->UndoRedoDatas.add(left, top, right, bottom, recordType);
+	pThis->UndoRedoDatas.add(std::move(record));
 }
 
 void CMapDataExt::MakePreviewRecord(int left, int top, int right, int bottom)
@@ -3532,100 +2749,29 @@ void CMapDataExt::RestorePreviewRecord()
 			mr->recover();
 }
 
-void CMapDataExt::UpdateFieldStructureData_RedrawMinimap()
+void CMapDataExt::RebuildObjectFields(int recordFlags, bool infantryFirst)
 {
-	int i = 0;
-	auto pThis = GetExtension();
-	for (i = 0; i < pThis->CellDataCount; i++)
-	{
-		pThis->CellDataExts[i].RecordMinimapUpdateIndex[0] = pThis->CellDatas[i].Structure;
-	}
+	static_assert(int(ObjectRecord::Building) == MinimapObjects::Building &&
+		int(ObjectRecord::Unit) == MinimapObjects::Unit && int(ObjectRecord::Aircraft) == MinimapObjects::Aircraft &&
+		int(ObjectRecord::Infantry) == MinimapObjects::Infantry);
+	if (!(recordFlags & MinimapObjects::All))
+		return;
 
-	pThis->UpdateFieldStructureData_Optimized();
-
-	for (i = 0; i < pThis->CellDataCount; i++)
-	{
-		if (pThis->CellDataExts[i].RecordMinimapUpdateIndex[0] != -1 && pThis->CellDatas[i].Structure == -1)
-		{
-			int x = pThis->GetXFromCoordIndex(i);
-			int y = pThis->GetYFromCoordIndex(i);
-			pThis->UpdateMapPreviewAt(x, y);
-		}
-	}
-}
-
-void CMapDataExt::UpdateFieldUnitData_RedrawMinimap()
-{
-	int i = 0;
-	auto pThis = GetExtension();
-	for (i = 0; i < pThis->CellDataCount; i++)
-	{
-		pThis->CellDataExts[i].RecordMinimapUpdateIndex[0] = pThis->CellDatas[i].Unit;
-	}
-
-	pThis->UpdateFieldUnitData(false);
-
-	for (i = 0; i < pThis->CellDataCount; i++)
-	{
-		if (pThis->CellDataExts[i].RecordMinimapUpdateIndex[0] != -1 && pThis->CellDatas[i].Unit == -1)
-		{
-			int x = pThis->GetXFromCoordIndex(i);
-			int y = pThis->GetYFromCoordIndex(i);
-			pThis->UpdateMapPreviewAt(x, y);
-		}
-	}
-}
-
-void CMapDataExt::UpdateFieldInfantryData_RedrawMinimap()
-{
-	int i = 0;
-	auto pThis = GetExtension();
-	for (i = 0; i < pThis->CellDataCount; i++)
-	{
-		for (int j = 0; j < 3; ++j)
-			pThis->CellDataExts[i].RecordMinimapUpdateIndex[j] = pThis->CellDatas[i].Infantry[j];
-	}
-
-	pThis->UpdateFieldInfantryData(false);
-
-	for (i = 0; i < pThis->CellDataCount; i++)
-	{
-		bool redraw = false;
-		for (int j = 0; j < 3; ++j)
-			if (pThis->CellDataExts[i].RecordMinimapUpdateIndex[j] != -1 && pThis->CellDatas[i].Infantry[j] == -1)
-			{
-				redraw = true;
-				break;
-			}
-		if (redraw)
-		{
-			int x = pThis->GetXFromCoordIndex(i);
-			int y = pThis->GetYFromCoordIndex(i);
-			pThis->UpdateMapPreviewAt(x, y);
-		}
-	}
-}
-
-void CMapDataExt::UpdateFieldAircraftData_RedrawMinimap()
-{
-	int i = 0;
-	auto pThis = GetExtension();
-	for (i = 0; i < pThis->CellDataCount; i++)
-	{
-		pThis->CellDataExts[i].RecordMinimapUpdateIndex[0] = pThis->CellDatas[i].Aircraft;
-	}
-
-	pThis->UpdateFieldAircraftData(false);
-
-	for (i = 0; i < pThis->CellDataCount; i++)
-	{
-		if (pThis->CellDataExts[i].RecordMinimapUpdateIndex[0] != -1 && pThis->CellDatas[i].Aircraft == -1)
-		{
-			int x = pThis->GetXFromCoordIndex(i);
-			int y = pThis->GetYFromCoordIndex(i);
-			pThis->UpdateMapPreviewAt(x, y);
-		}
-	}
+	auto map = GetExtension();
+	const auto before = MinimapObjects::Capture(map->CellDatas, map->CellDataCount, recordFlags);
+	if (recordFlags & ObjectRecord::Building)
+		UpdateFieldStructureData_Optimized();
+	if (recordFlags & ObjectRecord::Unit)
+		map->UpdateFieldUnitData(false);
+	if (infantryFirst && (recordFlags & ObjectRecord::Infantry))
+		map->UpdateFieldInfantryData(false);
+	if (recordFlags & ObjectRecord::Aircraft)
+		map->UpdateFieldAircraftData(false);
+	if (!infantryFirst && (recordFlags & ObjectRecord::Infantry))
+		map->UpdateFieldInfantryData(false);
+	MinimapObjects::RedrawVacated(map->CellDatas, map->CellDataCount, before, [map](int i) {
+		map->UpdateMapPreviewAt(map->GetXFromCoordIndex(i), map->GetYFromCoordIndex(i));
+	});
 }
 
 void CMapDataExt::InitializeTileDataInfo()
@@ -3704,11 +2850,19 @@ void CMapDataExt::InitializeTileDataInfo()
 	CMapDataExt::ShoreTileSets.clear();
 	CMapDataExt::SoftTileSets.clear();
 	CMapDataExt::RedrawExtraTileSets.clear();
+	TunnelTileSets.clear();
 	CMapDataExt::NoHeightRedrawTileSets.clear();
 	CMapDataExt::TileSetPalettes.clear();
 
 	if (auto theater = CINI::CurrentTheater())
 	{
+		for (const char* name : MapLighting::TunnelTileSetKeys)
+		{
+			const int tileSet = theater->GetInteger("General", name, -1);
+			if (tileSet >= 0)
+				TunnelTileSets.insert(tileSet);
+		}
+
 		int totalIndex = 0;
 		FString sName = "";
 		CMapDataExt::TileSet_starts.push_back(0);
@@ -3881,6 +3035,8 @@ void CMapDataExt::InitializeTileDataInfo()
 
 void CMapDataExt::InitializeTileData()
 {
+	const auto start = std::chrono::steady_clock::now();
+	int extraImages = 0;
 	if (CMapDataExt::TileData)
 		delete[] CMapDataExt::TileData;
 	CMapDataExt::TileData = nullptr;
@@ -3954,82 +3110,52 @@ void CMapDataExt::InitializeTileData()
 				currentTile->TileSet = tileData.TileSet; // fix!!
 			}
 
+			const auto palette = TileSetPalettes.find(currentTile->TileSet);
 			for (int k = 0; k < currentTile->TileBlockCount; ++k)
 			{
 				auto tileBlock = &currentTile->TileBlockDatas[k];
-				if (tileBlock && tileBlock->ImageData)
+				if (!tileBlock || !tileBlock->ImageData)
+					continue;
+
+				auto& dataExt = TileBlockDataExt[tileBlock];
+				const auto extra = TileBlockExtraOffsets.find({i, k, j + 1});
+				if (extra != TileBlockExtraOffsets.end())
 				{
-					auto& dataExt = CMapDataExt::TileBlockDataExt[tileBlock];
-					auto& extra = CMapDataExt::TileBlockExtraOffsets[{i, k, j + 1}];
-					dataExt.ExtraOffset = extra.first;
-					dataExt.ExtraSize = extra.second;
-					if (!loadDX)
+					dataExt.ExtraOffset = extra->second.first;
+					dataExt.ExtraSize = extra->second.second;
+				}
+				if (!loadDX)
+					BuildBaseHeightMask(tileBlock);
+
+				if (palette == TileSetPalettes.end())
+					continue;
+				auto* pal = currentTile->TileSet < TileSetPalettes.size() ? palette->second : &Palette_ISO;
+
+				// DrawTMP records offsets and the image together. Do not materialize
+				// placeholder map entries or images for the ordinary base tiles.
+				if (extra != TileBlockExtraOffsets.end())
+				{
+					FString imageID;
+					imageID.Format("EXTRAIMAGE\233%d\233%d\233%d", i, k, j + 1);
+					auto image = CLoadingExt::ImageDataMap.find(imageID);
+					if (image != CLoadingExt::ImageDataMap.end() && image->second)
 					{
-						BuildBaseHeightMask(tileBlock);
-					}
-					
-					auto itr = CMapDataExt::TileSetPalettes.find(currentTile->TileSet);
-					if (itr != CMapDataExt::TileSetPalettes.end())
-					{
-						Palette* pal = &CMapDataExt::Palette_ISO;
-						if (currentTile->TileSet < CMapDataExt::TileSetPalettes.size())
-						{
-							pal = CMapDataExt::TileSetPalettes[currentTile->TileSet];
-						}
-						FString ImageID;
-						ImageID.Format("EXTRAIMAGE\233%d\233%d\233%d", i, k, j + 1);
-						auto pData = CLoadingExt::GetImageDataFromMap(ImageID);
-						pData->pPalette = pal;
-						dataExt.pExtraImage = pData;
-
-						if (loadDX)
-						{
-							pData->GetTexture();
-
-							ImageDataClassSafe tempData;
-							tempData.FullHeight = 30;
-							tempData.FullWidth = 60;
-							tempData.pImageBuffer = std::make_unique<uint8_t[]>(tempData.FullHeight * tempData.FullWidth);
-
-							auto tilePixels = tileBlock->ImageData;
-							
-							int swidth = tileBlock->BlockWidth;
-							int sheight = tileBlock->BlockHeight;
-							constexpr int TILE_WIDTH = 60;
-							constexpr int TILE_HEIGHT = 30;
-						
-							RECT srcRect = { 0, 0, swidth, sheight };
-							for (LONG row = srcRect.top; row < srcRect.bottom; ++row) {
-								LONG left = std::max((LONG)tileBlock->pPixelValidRanges[row].First, srcRect.left);
-								LONG right = std::min((LONG)tileBlock->pPixelValidRanges[row].Last, srcRect.right - 1);
-								if (left > right) continue;
-								for (LONG col = left; col <= right; ++col) {
-									int posInTile = col + tileBlock->XMinusExX + (row + tileBlock->YMinusExY) * TILE_WIDTH;
-									if (col + tileBlock->XMinusExX < 0 ||
-										col + tileBlock->XMinusExX >= TILE_WIDTH ||
-										row + tileBlock->YMinusExY < 0 ||
-										row + tileBlock->YMinusExY >= TILE_HEIGHT ||
-										!CIsoViewExt::TilePixels[posInTile]) {
-										continue;
-									}
-									tempData.pImageBuffer[posInTile] = tilePixels[row * swidth + col];
-								}
-							}
-
-							dataExt.pTexture = CIsoViewExt::g_pDX->LoadTileTexture(tileBlock, CIsoViewExt::MakeImageDataView(&tempData, pal));
-							
-							if (ImageDataClassSafe::IsVisibleImage(dataExt.pExtraImage))
-							{
-								dataExt.pExtraTexture = CIsoViewExt::g_pDX->LoadTexture(CIsoViewExt::MakeImageDataView(dataExt.pExtraImage, pal));
-							}
-						}
+						dataExt.pExtraImage = image->second.get();
+						dataExt.pExtraImage->pPalette = pal;
+						++extraImages;
 					}
 				}
+				// The viewport (including its normal scroll margin) or an export
+				// requests the texture on first use, on the rendering thread.
+				dataExt.pPalette = pal;
 			}
 		}
 	}
 
 	CMapDataExt::TileBlockExtraOffsets.clear();
+	const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
+	Logger::Debug("InitializeTileData: %u blocks, %d extra images, GPU=%d, %.2f ms.\n",
+		static_cast<unsigned>(TileBlockDataExt.size()), extraImages, static_cast<int>(loadDX), elapsed.count());
 	if (!CMapDataExt::TileData)
 	{
 		Logger::Error("CMapDataExt::InitializeTileData() cannot initialize tile data!\n");
@@ -4184,7 +3310,7 @@ bool CMapDataExt::CellCannotDrag(int x, int y)
 
 bool CMapDataExt::IsHiddenCell(CellData* pCell)
 {
-    return pCell->Flag.IsHiddenCell || (*CTileTypeClass::Instance)[pCell->TileIndex > TileDataCount ? 0 : pCell->TileIndex].IsHidden;
+    return pCell->Flag.IsHiddenCell || (*CTileTypeClass::Instance)[pCell->TileIndex >= TileDataCount ? 0 : pCell->TileIndex].IsHidden;
 }
 
 void CMapDataExt::RaiseVertices(int X, int Y, bool raise, bool IgnoreMorphable, bool steep)
@@ -5542,10 +4668,6 @@ void CMapDataExt::RefreshAllWindows()
 	{
 		TeamSort::Instance.LoadAllTriggers();
 	}
-	if (WaypointSort::Instance.IsVisible())
-	{
-		WaypointSort::Instance.LoadAllTriggers();
-	}
 	if (TaskforceSort::Instance.IsVisible())
 	{
 		TaskforceSort::Instance.LoadAllTriggers();
@@ -5566,19 +4688,22 @@ void CMapDataExt::RefreshAllWindows()
 	{
 		::SendMessage(CNewHouse::GetHandle(), 114514, 0, 0);
 	}
-	if (CNewTeamTypes::GetHandle())
+	if (CNewTeamTypes::Combined.GetHandle())
+		::SendMessage(CNewTeamTypes::Combined.GetHandle(), 114514, 0, 0);
+
+	if (CNewTeamTypes::Instance.GetHandle())
 	{
-		::SendMessage(CNewTeamTypes::GetHandle(), 114514, 0, 0);
+		::SendMessage(CNewTeamTypes::Instance.GetHandle(), 114514, 0, 0);
 	}
 
-	if (CNewTaskforce::GetHandle())
+	if (CNewTaskforce::Instance.GetHandle())
 	{
-		::SendMessage(CNewTaskforce::GetHandle(), 114514, 0, 0);
+		::SendMessage(CNewTaskforce::Instance.GetHandle(), 114514, 0, 0);
 	}
 
-	if (CNewScript::GetHandle())
+	if (CNewScript::Instance.GetHandle())
 	{
-		::SendMessage(CNewScript::GetHandle(), 114514, 0, 0);
+		::SendMessage(CNewScript::Instance.GetHandle(), 114514, 0, 0);
 	}
 	if (CMiscSettings::NewSpecialFlags.m_hWnd) {
 		CMiscSettings::InitNewSpecialFlags();
@@ -5644,16 +4769,52 @@ void CMapDataExt::RefreshAllWindows()
 }
 
 
-CellDataExt::CellDataExt()
+RemapColor CMapDataExt::GetHouseRemapColor(const char* house, const char* colorName)
 {
-	if (CLoadingExt::DamageFires.empty()) return;
-	std::random_device rd;
-	std::mt19937 gen(rd()); 
-	std::uniform_int_distribution<int> dis(0, CLoadingExt::DamageFires.size() - 1); 
-	for (int i = 0; i < 8; ++i)
+	if (Colors.empty())
+		LoadHouseColors();
+
+	FString name;
+	if (colorName)
 	{
-		DamagedFires[i] = dis(gen); 
+		name = colorName;
 	}
+	else if (house)
+	{
+		if (ExtConfigs::ForceNeutralSpecialColor && CMapData::Instance->IsMultiOnly()
+			&& (strcmp(house, "Neutral") == 0 || strcmp(house, "Special") == 0))
+		{
+			name = "LightGrey";
+		}
+		else if (auto value = Variables::RulesMap.TryGetString(house, "Color"))
+		{
+			name = *value;
+		}
+	}
+
+	auto found = Colors.find(name);
+	return found != Colors.end() ? found->second : RemapColor{};
+}
+
+void CMapDataExt::LoadHouseColors()
+{
+	Colors.clear();
+	const auto loadColors = [](const auto& ini)
+	{
+		if (auto section = ini->GetSection("Colors"))
+		{
+			for (auto& [key, value] : section->GetEntities())
+			{
+				HSVClass channels{};
+				sscanf_s(value, "%hhu,%hhu,%hhu", &channels.H, &channels.S, &channels.V);
+				Colors[key] = ExtConfigs::UseRGBHouseColor
+					? RemapColor(RGB(channels.H, channels.S, channels.V))
+					: RemapColor(channels);
+			}
+		}
+	};
+	loadColors(CINI::Rules);
+	loadColors(CINI::FAData);
 }
 
 void CMapDataExt::InitializeAllHdmEdition(bool updateMinimap, bool reloadCellDataExt, bool reloadImages)
@@ -5664,12 +4825,17 @@ void CMapDataExt::InitializeAllHdmEdition(bool updateMinimap, bool reloadCellDat
 		CTileSetBrowserFrameExt::TerrainDlgLoaded = false;
 
 	CViewObjectsExt::Redraw_Initialize();
-	CLoadingExt::g_cache[0].clear();
-	CLoadingExt::g_cache[1].clear();
-	CLoadingExt::g_cacheTime[0].clear();
-	CLoadingExt::g_cacheTime[1].clear();
-	CLoadingExt::g_lastCleanup = 0;
-	
+	AssetLookup::Invalidate();
+	AssetLookup::Batch assets("Map initialization");
+	using Clock = std::chrono::steady_clock;
+	auto phaseStart = Clock::now();
+	auto finishPhase = [&] {
+		const auto now = Clock::now();
+		const double ms = std::chrono::duration<double, std::milli>(now - phaseStart).count();
+		phaseStart = now;
+		return ms;
+	};
+
 	CIsoView::CurrentCommand->Type = 0;
 	CIsoView::CurrentCommand->Command = 0;
 	FA2sp::g_VEH_Enabled = true;
@@ -5683,9 +4849,24 @@ void CMapDataExt::InitializeAllHdmEdition(bool updateMinimap, bool reloadCellDat
 	Variables::Rules.ClearMap();
 	Variables::Rules_FAData.ClearMap();
 
+	if (reloadImages)
+	{
+		// The map loader has already cleared object images before this initialization.
+		const bool fixedVoxelLighting = Variables::RulesMap.GetBool("AudioVisual", "UseFixedVoxelLighting", false);
+		const auto voxelLightSource = Variables::RulesMap.GetString("AudioVisual", "VoxelLightSource");
+		float light[3];
+		char trailing;
+		const bool hasVoxelLightSource = sscanf_s(voxelLightSource, " %f , %f , %f %c",
+			&light[0], &light[1], &light[2], &trailing, 1u) == 3
+			&& std::isfinite(light[0]) && std::isfinite(light[1]) && std::isfinite(light[2]);
+		CncImgSetPhobosVoxelLighting(fixedVoxelLighting, hasVoxelLightSource ? light : nullptr);
+	}
+
 	int ovrIdx = 0;
 	CMapDataExt::OverlayTypeDatas.clear();
 	const auto& overlays = Variables::RulesMap.ParseIndicies("OverlayTypes", true);
+	LoadExtraBridgeSets(overlays);
+	OverlayTypeDatas.reserve(overlays.size());
 	for (const auto& ol : overlays)
 	{
 		auto& item = CMapDataExt::OverlayTypeDatas.emplace_back();
@@ -5696,15 +4877,14 @@ void CMapDataExt::InitializeAllHdmEdition(bool updateMinimap, bool reloadCellDat
 		item.Rubble = Variables::RulesMap.GetBool(ol, "IsRubble");
 		item.Tiberium = Variables::RulesMap.GetBool(ol, "Tiberium");
 		item.Crushable = Variables::RulesMap.GetBool(ol, "Crushable");
-		item.Overrides = Variables::RulesMap.GetBool(ol, "Overrides")
-			|| BridgeExt::IsBridgeOverlay(static_cast<unsigned short>(ovrIdx))
-			|| BridgeExt::IsWoodBridgeOverlay(static_cast<unsigned short>(ovrIdx));
-		item.Road = Variables::RulesMap.GetString(ol, "Land", "") == "Road";
+		item.Overrides = Variables::RulesMap.GetBool(ol, "Overrides");
+		const auto land = Variables::RulesMap.GetString(ol, "Land", "");
+		item.Road = land == "Road";
 		item.CustomPaletteName = CINI::Art->GetString(ol, "Palette");
-		item.TerrainRock = Variables::RulesMap.GetString(ol, "Land", "") == "Rock";
+		item.TerrainRock = land == "Rock";
 		auto name = Variables::RulesMap.GetString(ol, "Name", "");
 		name.MakeLower();
-		item.RailRoad = Variables::RulesMap.GetString(ol, "Land", "") == "Railroad" 
+		item.RailRoad = land == "Railroad"
 			|| name.Find("track") > -1 || name.Find("rail") > -1;
 		std::vector<FString> colors;
 
@@ -5737,6 +4917,7 @@ void CMapDataExt::InitializeAllHdmEdition(bool updateMinimap, bool reloadCellDat
 	CFinalSunDlgExt::CurrentLighting = 31000;
 	CheckMenuRadioItem(*CFinalSunDlg::Instance->GetMenu(), 31000, 31003, 31000, MF_UNCHECKED);
 
+	const auto overlayMs = finishPhase();
 	CViewObjectsExt::ConnectedTile_Initialize();
 
 	CMapDataExt::Tile_to_lat.clear();
@@ -5865,6 +5046,8 @@ void CMapDataExt::InitializeAllHdmEdition(bool updateMinimap, bool reloadCellDat
 	CIsoViewExt::IsPressingTube = false;
 	CIsoViewExt::TubeNodes.clear();
 
+	const auto terrainMs = finishPhase();
+	double buildingMs = 0;
 	if (reloadImages)
 	{
 		BuildingDataExts.clear();
@@ -5877,8 +5060,9 @@ void CMapDataExt::InitializeAllHdmEdition(bool updateMinimap, bool reloadCellDat
 
 		CMapDataExt::PowersUpBuildings.clear();
 		CMapDataExt::PowersUpBuildingSet.clear();
-		auto buildings = Variables::RulesMap.ParseIndicies("BuildingTypes", true);
 		const auto Types = Variables::RulesMap.GetSection("BuildingTypes");
+		BuildingDataExts.reserve(Types.size() + 1);
+		BuildingTypes.reserve(Types.size());
 		for (auto& [_, building] : Types)
 		{
 			CMapDataExt::GetExtension()->ProcessBuildingType(building);
@@ -5915,6 +5099,7 @@ void CMapDataExt::InitializeAllHdmEdition(bool updateMinimap, bool reloadCellDat
 			}
 		}
 
+		buildingMs = finishPhase();
 		const char* InsigniaVeteran = "FA2spInsigniaVeteran";
 		const char* InsigniaElite = "FA2spInsigniaElite";
 		const char* DefaultInsigniaFile = "pips.shp";
@@ -6108,30 +5293,37 @@ void CMapDataExt::InitializeAllHdmEdition(bool updateMinimap, bool reloadCellDat
 			GetTechnoAttachments(ID);
 		for (auto& [_, ID] : Variables::RulesMap.GetSection("VehicleTypes"))
 			GetTechnoAttachments(ID);
-		for (auto& [_, ID] : Variables::RulesMap.GetSection("BuildingTypes"))
+		for (const auto& [_, ID] : Types)
 			GetTechnoAttachments(ID);
 		for (auto& [_, ID] : Variables::RulesMap.GetSection("AircraftTypes"))
 			GetTechnoAttachments(ID);
 	}
 
+	const auto attachmentMs = finishPhase();
 	if (reloadCellDataExt)
 	{
 		// Re-allocate instead of resize: opening / creating / resizing a map is a rare operation,
 		// and keeping the capacity of the biggest map that was ever opened wastes hundreds of MB.
 		CMapDataExt::CellDataExts = std::vector<CellDataExt>(CMapData::Instance->CellDataCount);
+		// The map pack stores the base tile and subcell. Drop variants that
+		// the editor assigns while loading the terrain around a bridge pier.
+		for (int i = 0; i < CMapData::Instance->CellDataCount; ++i) {
+			auto& cell = CMapData::Instance->CellDatas[i];
+			if (cell.Flag.AltIndex && IsBridgeTerrainTile(cell.TileIndex))
+				cell.Flag.AltIndex = 0;
+		}
 		// Cold data is keyed by the CellDataExts index, so it must not survive a re-allocation.
 		CMapDataExt::ClearColds();
 		UndoRedoDatas.clear();
 		UndoRedoDataIndex = -1;
 	}
 
+	const auto cellMs = finishPhase();
 	for (auto& [_, ID] : Variables::RulesMap.GetSection("InfantryTypes"))
 	{
-		auto ArtID = CLoadingExt::GetArtID(ID);
 		auto ImageID = CLoadingExt::GetExtension()->GetInfantryFileID(ID);
 
 		auto sequenceName = CINI::Art->GetString(ImageID, "Sequence");
-		bool deployable = Variables::RulesMap.GetBool(ID, "Deployer") && CINI::Art->KeyExists(sequenceName, "Deployed");
 		bool waterable = Variables::RulesMap.GetString(ID, "MovementZone") == "AmphibiousDestroyer"
 			&& CINI::Art->KeyExists(sequenceName, "Swim");
 		if (ExtConfigs::InGameDisplay_Water && waterable)
@@ -6207,37 +5399,7 @@ void CMapDataExt::InitializeAllHdmEdition(bool updateMinimap, bool reloadCellDat
 		Renderer::GetOrCreateInfantry("FA2DEFAULT_INFANTRY");
 	}
 
-	Colors.clear();
-	if (auto pSection = CINI::Rules->GetSection("Colors"))
-	{
-		for (auto& [key, value] : pSection->GetEntities())
-		{
-			HSVClass hsv{ 0,0,0 };
-			sscanf_s(value, "%hhu,%hhu,%hhu", &hsv.H, &hsv.S, &hsv.V);
-			RGBClass rgb;
-			if (!ExtConfigs::UseRGBHouseColor)
-				rgb = hsv;
-			else
-				rgb = { hsv.H,hsv.S,hsv.V };
-
-			Colors[key] = (COLORREF)rgb;
-		}
-	}
-	if (auto pSection = CINI::FAData->GetSection("Colors"))
-	{
-		for (auto& [key, value] : pSection->GetEntities())
-		{
-			HSVClass hsv{ 0,0,0 };
-			sscanf_s(value, "%hhu,%hhu,%hhu", &hsv.H, &hsv.S, &hsv.V);
-			RGBClass rgb;
-			if (!ExtConfigs::UseRGBHouseColor)
-				rgb = hsv;
-			else
-				rgb = { hsv.H,hsv.S,hsv.V };
-
-			Colors[key] = (COLORREF)rgb;
-		}
-	}
+	LoadHouseColors();
 
 	SmudgeSizes.clear();
 	for (auto& [_, value] : Variables::RulesMap.GetSection("SmudgeTypes"))
@@ -6249,9 +5411,7 @@ void CMapDataExt::InitializeAllHdmEdition(bool updateMinimap, bool reloadCellDat
 
 	GridObjectViewer::Instance.UpdateControls();
 
-	ExtraUnitLight = Variables::RulesMap.GetSingle("AudioVisual", "ExtraUnitLight", 0.2f);
-	ExtraInfantryLight = Variables::RulesMap.GetSingle("AudioVisual", "ExtraInfantryLight", 0.2f);
-	ExtraAircraftLight = Variables::RulesMap.GetSingle("AudioVisual", "ExtraAircraftLight", 0.2f);
+	UpdateExtraLighting();
 
 	CIsoViewExt::GetInstance()->Drag = FALSE;
 	CIsoViewExt::GetInstance()->CurrentCellObjectIndex = -1;
@@ -6278,6 +5438,9 @@ void CMapDataExt::InitializeAllHdmEdition(bool updateMinimap, bool reloadCellDat
 			}
 		}
 	} 
+	Logger::Debug("[Perf] Map phases (ms): overlays=%.2f terrain=%.2f buildings=%.2f "
+		"attachments=%.2f cells=%.2f other=%.2f.\n",
+		overlayMs, terrainMs, buildingMs, attachmentMs, cellMs, finishPhase());
 }
 
 VertexHeight VertexHeight::GetCoordVertexHeight(const MapCoord& coord, VertexType type, bool IgnoreMorphable, bool considerRamp)

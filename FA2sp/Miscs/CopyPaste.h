@@ -5,12 +5,9 @@
 #include <set>
 #include <concepts>
 
-#pragma pack(push, 1)
-struct StringField {
-    uint32_t Offset;
-    uint16_t Length;
-};
+#include "ClipboardRows.h"
 
+#pragma pack(push, 1)
 struct MyClipboardData
 {
     int X;
@@ -51,6 +48,30 @@ struct TileRule {
     bool reverse = false;
 };
 
+namespace ClipboardUnits { struct Links; }
+
+// Row offsets survive clipboard relocking, placement sorting and map-edge clipping.
+class ClipboardBuildingPreview
+{
+    std::unordered_map<size_t, uint32_t> seeds;
+    uint32_t sequence = 0;
+
+public:
+    uint32_t Seed(uint32_t clipboardSequence, size_t rowOffset)
+    {
+        if (sequence != clipboardSequence)
+        {
+            seeds.clear();
+            sequence = clipboardSequence;
+        }
+        auto& seed = seeds[rowOffset];
+        if (!seed) seed = MapObjects::NewBuildingSeed();
+        return seed;
+    }
+
+    void Finish() { seeds.clear(); }
+};
+
 class CopyPaste
 {
 public:
@@ -62,7 +83,7 @@ public:
 	static char CurrentTileConvertTheaters[2];
 	static void Copy(const std::set<MapCoord>& coords);
     static void Paste(int X, int Y, int nBaseHeight, MyClipboardData* data, size_t length, int recordType,
-        std::set<MapCoord>* validCoords = nullptr, bool bPasteArea = false);
+        const std::set<MapCoord>* validCoords = nullptr, ClipboardUnits::Links* areaLinks = nullptr, bool usePreview = true);
     static void PasteArea(int X, int Y, int nBaseHeight, MyClipboardData* data, size_t length, int recordType);
     static void LoadTileConvertRule(char sourceTheater, char currentTheater);
     static void ConvertTile(CellData& cell);

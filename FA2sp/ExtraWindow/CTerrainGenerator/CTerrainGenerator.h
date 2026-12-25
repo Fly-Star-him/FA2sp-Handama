@@ -305,18 +305,12 @@ public:
 
         // ---- Map generator page (resource 350) ----
         MgLandType = 7000,
-        MgGlobalSeed = 7004,
-        MgGlobalSeedRoll = 7005,
-        MgMapSeed = 7006,
-        MgMapSeedRoll = 7007,
+        MgSeed = 7004,
+        MgSeedRoll = 7005,
         MgWholeMap = 7008,
-        MgWithOre = 7015,
-        MgWithTrees = 7016,
         MgWithTech = 7017,
-        MgDescription = 7019,
         MgLabelLandType = 7020,
-        MgLabelGlobalSeed = 7024,
-        MgLabelMapSeed = 7025,
+        MgLabelSeed = 7024,
         MgRandomSeed = 7029,
         MgOreSlider = 7030,
         MgVegetationSlider = 7031,
@@ -324,6 +318,34 @@ public:
         MgLabelVegetation = 7034,
         MgOreValue = 7035,
         MgVegetationValue = 7036,
+        MgWaterSlider = 7037,
+        MgCliffSlider = 7038,
+        MgLabelWater = 7039,
+        MgLabelCliff = 7040,
+        MgWaterValue = 7041,
+        MgCliffValue = 7042,
+        MgConnectivitySlider = 7043,
+        MgLabelConnectivity = 7044,
+        MgConnectivityValue = 7045,
+        MgSlopeSlider = 7046,
+        MgLabelSlope = 7047,
+        MgSlopeValue = 7048,
+        MgRoadSlider = 7049,
+        MgLabelRoad = 7050,
+        MgRoadValue = 7051,
+        MgHighwaySlider = 7052,
+        MgLabelHighway = 7053,
+        MgHighwayValue = 7054,
+        MgPlayers = 7055,
+        MgStartingArea = 7056,
+        MgLabelPlayers = 7057,
+        MgLabelStartingArea = 7058,
+        MgSurfaceSlider = 7059,
+        MgLabelSurface = 7060,
+        MgSurfaceValue = 7061,
+        MgWetnessSlider = 7062,
+        MgLabelWetness = 7063,
+        MgWetnessValue = 7064,
     };
 
     static void Create(CFinalSunDlg* pWnd);
@@ -455,8 +477,6 @@ private:
     static CINIExt& map;
     static MultimapHelper& rules;
     static FMap<std::shared_ptr<TerrainGeneratorPreset>> TerrainGeneratorPresets;
-    static WNDPROC g_pOriginalTabPageProc;
-    static LRESULT CALLBACK TabPageSubclassProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
     static TransparencyHelper m_transparency;
 
 public:

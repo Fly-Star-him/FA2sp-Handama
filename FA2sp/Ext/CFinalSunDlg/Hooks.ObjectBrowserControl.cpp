@@ -14,6 +14,7 @@
 #include "../CIsoView/Body.h"
 #include "../CMapData/Body.h"
 #include "../CTileSetBrowserView/Body.h"
+#include "../CTileSetBrowserFrame/TabPages/MapObjectList.h"
 #include "../../ExtraWindow/CTerrainGenerator/CTerrainGenerator.h"
 #include "../../ExtraWindow/CLuaConsole/CLuaConsole.h"
 #include "../../Helpers/Helper.h"
@@ -28,7 +29,16 @@ DEFINE_HOOK(51CD20, CViewObjects_Redraw, 7)
         if (CViewObjectsExt::RedrawCalledCount % 2 == 0)
             return 0x523173;
         GET(CViewObjectsExt*, pThis, ECX);
+        const HWND tree = pThis->GetTreeCtrl().GetSafeHwnd();
+        if (CViewObjectsExt::LoadingBrowser && tree && tree == CViewObjectsExt::LoadedBrowser &&
+            pThis->GetTreeCtrl().GetCount() != 0)
+        {
+            CViewObjectsExt::SetBrowserLoad(false);
+            return 0x523173;
+        }
         pThis->Redraw();
+        if (CViewObjectsExt::LoadingBrowser)
+            CViewObjectsExt::LoadedBrowser = tree;
         return 0x523173;
     }
     return 0;
@@ -65,6 +75,12 @@ DEFINE_HOOK(45CD22, CIsoView_OnMouseMove_LButtonDown_PlaceObject, 9)
     GET(const int, Y, EBX);
     auto& Map = CMapData::Instance();
     auto cell = Map.TryGetCellAt(X, Y);
+
+    // This path handles both the initial click and subsequent cells, with
+    // or without object undo enabled. Preview rendering never enters it.
+    const auto& command = CIsoView::CurrentCommand();
+    if (command.Command == 1 && command.Type >= 1 && command.Type <= 4)
+        MapObjectList::Instance.BeginPlacement();
 
     if (CViewObjectsExt::PlacingRandomRock >= 0)
     {
@@ -574,34 +590,7 @@ DEFINE_HOOK(4347B8, CFinalSunDlg_OnEditUndo, 6)
         // drop any pending AutoConnect preview first: it writes live onto the
         // map and holds a stale start state, which would corrupt the undo
         CViewObjectsExt::AutoConnect_Cancel();
-        // also remove the undone batch (AutoConnect or manual single segment)
-        // from the cross-batch avoidance history
         CViewObjectsExt::AutoConnect_UndoLastBatch();
-        if (!CViewObjectsExt::CliffConnectionCoordRecords.empty())
-        {
-            CViewObjectsExt::CliffConnectionCoord = CViewObjectsExt::CliffConnectionCoordRecords.back();
-            CViewObjectsExt::CliffConnectionCoordRecords.pop_back();
-            if (CViewObjectsExt::CliffConnectionCoordRecords.empty())
-                CViewObjectsExt::PlaceConnectedTile_Start = true;
-        }
-        if (!CViewObjectsExt::LastPlacedCTRecords.empty())
-        {
-            CViewObjectsExt::LastPlacedCT = CViewObjectsExt::LastPlacedCTRecords.back();
-            CViewObjectsExt::LastPlacedCTRecords.pop_back();
-        }
-        if (!CViewObjectsExt::LastCTTileRecords.empty())
-        {
-            CViewObjectsExt::LastCTTile = CViewObjectsExt::LastCTTileRecords.back();
-            CViewObjectsExt::LastCTTileRecords.pop_back();
-        }
-        if (!CViewObjectsExt::LastHeightRecords.empty())
-        {
-            CViewObjectsExt::CliffConnectionHeight = CViewObjectsExt::LastHeightRecords.back();
-            CViewObjectsExt::LastHeightRecords.pop_back();
-            CViewObjectsExt::NextCTHeightOffset = 0;
-            CViewObjectsExt::HeightChanged = false;
-        }
-        CViewObjectsExt::LastSuccessfulIndex = -1;
     }
     
     return 0;
@@ -621,6 +610,16 @@ DEFINE_HOOK(461766, CIsoView_OnLButtonDown_PropertyBrush, 5)
 {
     GET(const int, X, EDI);
     GET(const int, Y, ESI);
+
+    if (CIsoView::CurrentCommand->Command == CIsoViewExt::PlaceMorePlayerLocationCommand)
+    {
+        CIsoViewExt::PlaceMorePlayerLocation(X, Y);
+        return 0x466860;
+    }
+
+    if (CIsoView::CurrentCommand->Command == FACurrentCommand::WaypointHandle
+        && CIsoView::CurrentCommand->Type != 1 && !CIsoViewExt::CheckPackedCell(X, Y))
+        return 0x466860;
 
     if (CIsoViewExt::EnableLiveDistanceRuler)
     {
@@ -1203,15 +1202,13 @@ DEFINE_HOOK(461766, CIsoView_OnLButtonDown_PropertyBrush, 5)
                     {
                         for (int gy = m.Y - pIsoView->BrushSizeY / 2; gy <= m.Y + pIsoView->BrushSizeY / 2; gy++)
                         {
-                            if (!CMapDataExt::IsCoordInFullMap(gx, gy))
+                            if (!CMapDataExt::IsCoordInFullMap(gx, gy) || !CIsoViewExt::CheckPackedCell(gx, gy))
                                 continue;
-                
-                            int intKey = gx * 1000 + gy;
-                            CINIExt::CurrentDocument->WriteString("CellTags", std::to_string(intKey).c_str(), CIsoView::CurrentCommand->ObjectID);
+
+                            MapObjects::SetCellTag(gx, gy, CIsoView::CurrentCommand->ObjectID);
                         }
                     }         
                 }
-                CMapData::Instance->UpdateFieldCelltagData(FALSE);
                 CIsoView::GetInstance()->RedrawWindow(nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
             }
             command.reset();
@@ -1339,8 +1336,7 @@ DEFINE_HOOK(461766, CIsoView_OnLButtonDown_PropertyBrush, 5)
     }	
     else if (CIsoView::CurrentCommand->Command == 0x23)
     {
-        CLuaConsole::UpdateCoords(X, Y, CLuaConsole::applyingScriptFirst, false);
-        CLuaConsole::OnClickRun(CLuaConsole::runFile);
+        CLuaConsole::ApplyBrush(X, Y, false);
         return 0x466860;
     }	
     else if (CIsoView::CurrentCommand->Command == 0x24)
@@ -1481,8 +1477,7 @@ DEFINE_HOOK(45BF73, CIsoView_OnMouseMove_PropertyBrush, 9)
     }
     else if (CIsoView::CurrentCommand->Command == 0x23)
     {
-        CLuaConsole::UpdateCoords(X, Y, CLuaConsole::applyingScriptFirst, true);
-        CLuaConsole::OnClickRun(CLuaConsole::runFile);
+        CLuaConsole::ApplyBrush(X, Y, true);
         return 0x45CD6D;
     }
     else if (CIsoView::CurrentCommand->Command == 0x24)
@@ -1539,7 +1534,16 @@ DEFINE_HOOK(45BF73, CIsoView_OnMouseMove_PropertyBrush, 9)
         return 0x45CD6D;
     }
 
-    return CIsoView::CurrentCommand->Command == FACurrentCommand::WaypointHandle ? 0x45BF7C : 0x45C168;
+    if (CIsoView::CurrentCommand->Command == CIsoViewExt::PlaceMorePlayerLocationCommand)
+        return 0x45CD6D;
+
+    if (CIsoView::CurrentCommand->Command == FACurrentCommand::WaypointHandle)
+    {
+        if (CIsoView::CurrentCommand->Type != 1 && !CIsoViewExt::CheckPackedCell(X, Y))
+            return 0x45CD6D;
+        return 0x45BF7C;
+    }
+    return 0x45C168;
 }
 
 //DEFINE_HOOK(51AFB8, ObjectBrowserControl_OnSelectedChanged, 6)

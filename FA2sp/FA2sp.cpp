@@ -51,14 +51,6 @@ bool ExtConfigs::TutorialTexts_Hide;
 bool ExtConfigs::TutorialTexts_Fix;
 bool ExtConfigs::TutorialTexts_Viewer;
 bool ExtConfigs::SkipTipsOfTheDay;
-bool ExtConfigs::SortByTriggerName;
-bool ExtConfigs::SortByLabelName;
-bool ExtConfigs::SortByLabelName_AITrigger;
-bool ExtConfigs::SortByLabelName_Trigger;
-bool ExtConfigs::SortByLabelName_Tag;
-bool ExtConfigs::SortByLabelName_Team;
-bool ExtConfigs::SortByLabelName_Taskforce;
-bool ExtConfigs::SortByLabelName_Script;
 bool ExtConfigs::NewTriggerPlusID;
 bool ExtConfigs::DisplayTriggerEnableInfo;
 bool ExtConfigs::AttachedTriggerIsSelfCheck;
@@ -99,6 +91,7 @@ int ExtConfigs::DisplayColor_Celltag;
 bool ExtConfigs::ForceNeutralSpecialColor;
 bool ExtConfigs::DrawCelltagTranslucent;
 bool ExtConfigs::ExtWaypoints;
+bool ExtConfigs::Vera20kPlayerLocations;
 bool ExtConfigs::ExtFacings;
 bool ExtConfigs::ExtTilts;
 bool ExtConfigs::ExtFacings_Drag;
@@ -197,7 +190,6 @@ bool ExtConfigs::IncludeType;
 bool ExtConfigs::InheritType;
 int ExtConfigs::TreeViewCameo_Size;
 bool ExtConfigs::TreeViewCameo_Display;
-float ExtConfigs::LightingSource[3];
 bool ExtConfigs::UseStrictNewTheater;
 bool ExtConfigs::UseDefaultUnitImage;
 bool ExtConfigs::UseDefaultUnitImage_TechnoAttachment;
@@ -210,6 +202,7 @@ bool ExtConfigs::InGameDisplay_Hover;
 bool ExtConfigs::InGameDisplay_AlphaImage;
 bool ExtConfigs::InGameDisplay_Bridge;
 bool ExtConfigs::InGameDisplay_AnimAdjust;
+bool ExtConfigs::InGameDisplay_BuildingAnimations;
 bool ExtConfigs::InGameDisplay_Cloakable;
 bool ExtConfigs::InGameDisplay_RemapableOverlay;
 bool ExtConfigs::DisplayBridgeOverlay;
@@ -299,14 +292,6 @@ void FA2sp::ExtConfigsInitialize()
 
 	ExtConfigs::SkipTipsOfTheDay = CINI::FAData->GetBool("ExtConfigs", "SkipTipsOfTheDay", false);
 
-	ExtConfigs::SortByTriggerName = CINI::FAData->GetBool("ExtConfigs", "SortByTriggerName");
-	ExtConfigs::SortByLabelName = CINI::FAData->GetBool("ExtConfigs", "SortByLabelName");
-	ExtConfigs::SortByLabelName_AITrigger = CINI::FAData->GetBool("ExtConfigs", "SortByLabelName.AITrigger");
-	ExtConfigs::SortByLabelName_Trigger = CINI::FAData->GetBool("ExtConfigs", "SortByLabelName.Trigger");
-	ExtConfigs::SortByLabelName_Tag = CINI::FAData->GetBool("ExtConfigs", "SortByLabelName.Tag");
-	ExtConfigs::SortByLabelName_Team = CINI::FAData->GetBool("ExtConfigs", "SortByLabelName.Team");
-	ExtConfigs::SortByLabelName_Taskforce = CINI::FAData->GetBool("ExtConfigs", "SortByLabelName.Taskforce");
-	ExtConfigs::SortByLabelName_Script = CINI::FAData->GetBool("ExtConfigs", "SortByLabelName.Script");
 
 	ExtConfigs::NewTriggerPlusID = CINI::FAData->GetBool("ExtConfigs", "NewTriggerPlusID");
 	ExtConfigs::DisplayTriggerEnableInfo = CINI::FAData->GetBool("ExtConfigs", "DisplayTriggerEnableInfo", true);
@@ -372,6 +357,7 @@ void FA2sp::ExtConfigsInitialize()
 
 	ExtConfigs::DrawCelltagTranslucent = CINI::FAData->GetBool("ExtConfigs", "DrawCelltagTranslucent");
 	ExtConfigs::ExtWaypoints = CINI::FAData->GetBool("ExtConfigs", "ExtWaypoints");
+	ExtConfigs::Vera20kPlayerLocations = CINI::FAData->GetBool("ExtConfigs", "Vera20kPlayerLocations");
 	ExtConfigs::ExtFacings = CINI::FAData->GetBool("ExtConfigs", "ExtFacings");
 	ExtConfigs::ExtTilts = CINI::FAData->GetBool("ExtConfigs", "ExtTilts");
 	ExtConfigs::ExtFacings_Drag = CINI::FAData->GetBool("ExtConfigs", "ExtFacings.Drag");
@@ -415,6 +401,7 @@ void FA2sp::ExtConfigsInitialize()
 	ExtConfigs::InGameDisplay_AlphaImage = CINI::FAData->GetBool("ExtConfigs", "InGameDisplay.AlphaImage", true);
 	ExtConfigs::InGameDisplay_Bridge = CINI::FAData->GetBool("ExtConfigs", "InGameDisplay.Bridge", true);
 	ExtConfigs::InGameDisplay_AnimAdjust = CINI::FAData->GetBool("ExtConfigs", "InGameDisplay.AnimAdjust", true);
+	ExtConfigs::InGameDisplay_BuildingAnimations = CINI::FAData->GetBool("ExtConfigs", "InGameDisplay.BuildingAnimations", false);
 	ExtConfigs::InGameDisplay_Cloakable = CINI::FAData->GetBool("ExtConfigs", "InGameDisplay.Cloakable");
 	ExtConfigs::InGameDisplay_RemapableOverlay = CINI::FAData->GetBool("ExtConfigs", "InGameDisplay.RemapableOverlay");
 	ExtConfigs::DisplayBridgeOverlay = CINI::FAData->GetBool("ExtConfigs", "DisplayBridgeOverlay");
@@ -517,7 +504,7 @@ void FA2sp::ExtConfigsInitialize()
 	ExtConfigs::InfantrySubCell_Edit_Place = CINI::FAData->GetBool("ExtConfigs", "InfantrySubCell.Edit.Place");
 	ExtConfigs::InfantrySubCell_Edit_FixCenter = CINI::FAData->GetBool("ExtConfigs", "InfantrySubCell.Edit.FixCenter");
 	ExtConfigs::InfantrySubCell_OccupationBits = CINI::FAData->GetBool("ExtConfigs", "InfantrySubCell.OccupationBits");
-	ExtConfigs::PlaceStructureOverlappingCheck = CINI::FAData->GetBool("ExtConfigs", "PlaceStructure.OverlappingCheck");
+	ExtConfigs::PlaceStructureOverlappingCheck = CINI::FAData->GetBool("ExtConfigs", "PlaceStructure.OverlappingCheck", true);
 	ExtConfigs::PlaceStructureUpgrades = CINI::FAData->GetBool("ExtConfigs", "PlaceStructure.AutoUpgrade");
 	ExtConfigs::PlaceStructureUpgradeStrength = CINI::FAData->GetBool("ExtConfigs", "PlaceStructure.UpgradeStrength");
 	ExtConfigs::PlaceStructurePlaceUpgrade = CINI::FAData->GetBool("ExtConfigs", "PlaceStructure.PlaceUpgrade");
@@ -537,11 +524,6 @@ void FA2sp::ExtConfigsInitialize()
 	CIsoViewExt::ScaledMax = CINI::FAData->GetDouble("ExtConfigs", "DDrawScalingMaximum", 1.5);
 	if (CIsoViewExt::ScaledMax < 1.0)
 		CIsoViewExt::ScaledMax = 1.0;
-
-	auto ls = STDHelpers::SplitString(CINI::FAData->GetString("ExtConfigs", "LightingSource", "0.05,1,0.2"), 2);
-	ExtConfigs::LightingSource[0] = atof(ls[0]);
-	ExtConfigs::LightingSource[1] = atof(ls[1]);
-	ExtConfigs::LightingSource[2] = atof(ls[2]);
 
 	auto infantry = STDHelpers::SplitString(CINI::FAData->GetString("ExtConfigs", "DefaultInfantryProperty",
 																	"House,ID,256,X,Y,Subcell,Guard,64,None,0,-1,0,0,0"),
@@ -790,48 +772,6 @@ void ExtConfigs::UpdateOptionTranslations()
 		.Type = ExtConfigs::SpecialOptionType::None});
 
 	ExtConfigs::Options.push_back(ExtConfigs::DynamicOptions{
-		.DisplayName = Translations::TranslateOrDefault("Options.SortByLabelName", "Sort selected labels in editors by name"),
-		.IniKey = "SortByLabelName",
-		.Value = &ExtConfigs::SortByLabelName,
-		.Type = ExtConfigs::SpecialOptionType::None});
-
-	ExtConfigs::Options.push_back(ExtConfigs::DynamicOptions{
-		.DisplayName = Translations::TranslateOrDefault("Options.SortByLabelName.AITrigger", "Sort AI triggers by label name, override global setting"),
-		.IniKey = "SortByLabelName.AITrigger",
-		.Value = &ExtConfigs::SortByLabelName_AITrigger,
-		.Type = ExtConfigs::SpecialOptionType::None});
-
-	ExtConfigs::Options.push_back(ExtConfigs::DynamicOptions{
-		.DisplayName = Translations::TranslateOrDefault("Options.SortByLabelName.Tag", "Sort Tags by label name, override global setting"),
-		.IniKey = "SortByLabelName.Tag",
-		.Value = &ExtConfigs::SortByLabelName_Tag,
-		.Type = ExtConfigs::SpecialOptionType::None});
-
-	ExtConfigs::Options.push_back(ExtConfigs::DynamicOptions{
-		.DisplayName = Translations::TranslateOrDefault("Options.SortByLabelName.Trigger", "Sort triggers by label name, override global setting"),
-		.IniKey = "SortByLabelName.Trigger",
-		.Value = &ExtConfigs::SortByLabelName_Trigger,
-		.Type = ExtConfigs::SpecialOptionType::None});
-
-	ExtConfigs::Options.push_back(ExtConfigs::DynamicOptions{
-		.DisplayName = Translations::TranslateOrDefault("Options.SortByLabelName.Team", "Sort teams by label name, override global setting"),
-		.IniKey = "SortByLabelName.Team",
-		.Value = &ExtConfigs::SortByLabelName_Team,
-		.Type = ExtConfigs::SpecialOptionType::None});
-
-	ExtConfigs::Options.push_back(ExtConfigs::DynamicOptions{
-		.DisplayName = Translations::TranslateOrDefault("Options.SortByLabelName.Taskforce", "Sort taskforces by label name, override global setting"),
-		.IniKey = "SortByLabelName.Taskforce",
-		.Value = &ExtConfigs::SortByLabelName_Taskforce,
-		.Type = ExtConfigs::SpecialOptionType::None});
-
-	ExtConfigs::Options.push_back(ExtConfigs::DynamicOptions{
-		.DisplayName = Translations::TranslateOrDefault("Options.SortByLabelName.Script", "Sort scripts by label name, override global setting"),
-		.IniKey = "SortByLabelName.Script",
-		.Value = &ExtConfigs::SortByLabelName_Script,
-		.Type = ExtConfigs::SpecialOptionType::None});
-
-	ExtConfigs::Options.push_back(ExtConfigs::DynamicOptions{
 		.DisplayName = Translations::TranslateOrDefault("Options.SearchCombobox.Disabled", "Disable automatic search for dropdown menus; search only when pressing Enter"),
 		.IniKey = "SearchCombobox.Disabled",
 		.Value = &ExtConfigs::SearchCombobox_Disabled,
@@ -963,6 +903,12 @@ void ExtConfigs::UpdateOptionTranslations()
 		.DisplayName = Translations::TranslateOrDefault("Options.InGameDisplay.AnimAdjust", "Adjust building animation layer, may not be consistent with in-game"),
 		.IniKey = "InGameDisplay.AnimAdjust",
 		.Value = &ExtConfigs::InGameDisplay_AnimAdjust,
+		.Type = ExtConfigs::SpecialOptionType::ReloadMap});
+
+	ExtConfigs::Options.push_back(ExtConfigs::DynamicOptions{
+		.DisplayName = Translations::TranslateOrDefault("Options.InGameDisplay.BuildingAnimations", "Show a random still frame for each building animation"),
+		.IniKey = "InGameDisplay.BuildingAnimations",
+		.Value = &ExtConfigs::InGameDisplay_BuildingAnimations,
 		.Type = ExtConfigs::SpecialOptionType::ReloadMap});
 
 	ExtConfigs::Options.push_back(ExtConfigs::DynamicOptions{
@@ -1291,6 +1237,12 @@ void ExtConfigs::UpdateOptionTranslations()
 		.IniKey = "ExtWaypoints",
 		.Value = &ExtConfigs::ExtWaypoints,
 		.Type = ExtConfigs::SpecialOptionType::None});
+
+	ExtConfigs::Options.push_back(ExtConfigs::DynamicOptions{
+		.DisplayName = Translations::TranslateOrDefault("Options.Vera20kPlayerLocations", "Enable 120 player locations (VERA20k)"),
+		.IniKey = "Vera20kPlayerLocations",
+		.Value = &ExtConfigs::Vera20kPlayerLocations,
+		.Type = ExtConfigs::SpecialOptionType::ReloadObjectBrowser});
 
 	ExtConfigs::Options.push_back(ExtConfigs::DynamicOptions{
 		.DisplayName = Translations::TranslateOrDefault("Options.ExtVariables", "Enable infinite local variables (Phobos B22+)"),
@@ -1709,6 +1661,7 @@ DEFINE_HOOK(47FACE, CLoading_OnInitDialog_ProgramInfo, 7)
 
 	pThis->CSCVersion.SetWindowText(LOADING_VERSION);
 	pThis->CSCBuiltby.SetWindowText(LOADING_AUTHOR);
+	DarkTheme::ApplyNativeControlTheme(::GetDlgItem(pThis->GetSafeHwnd(), 1101));
 	pThis->SetDlgItemText(1300, LOADING_WEBSITE);
 
 	return 0;

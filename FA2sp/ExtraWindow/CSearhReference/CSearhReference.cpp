@@ -235,13 +235,13 @@ void CSearhReference::OnSelchangeListbox(HWND hWnd)
     }
 
     int idx = SendMessage(hListbox, LB_GETCURSEL, 0, NULL);
-    char buffer[512]{ 0 };
-    SendMessage(hListbox, LB_GETTEXT, idx, (LPARAM)buffer);
-
-    FString ID = buffer;
+    const int length = SendMessage(hListbox, LB_GETTEXTLEN, idx, 0);
+    if (length < 0) return;
+    std::vector<char> buffer(length + 1);
+    SendMessage(hListbox, LB_GETTEXT, idx, (LPARAM)buffer.data());
+    FString ID = buffer.data();
     int prefix = ID.Find(": ");
     ID = ID.Mid(prefix + 2);
-    FString fullName = ID;
     FString::TrimIndex(ID);
 
     if (IsTeamType || IsTrigger || IsVariable || IsTag)
@@ -275,16 +275,7 @@ void CSearhReference::OnSelchangeListbox(HWND hWnd)
         }
         else if (data == 3)
         {
-            if (CNewTeamTypes::GetHandle() == NULL)
-                CNewTeamTypes::Create(m_parent);
-
-            auto dlg = GetDlgItem(CNewTeamTypes::GetHandle(), CNewTeamTypes::Controls::SelectedTeam);
-            auto idx = SendMessage(dlg, CB_FINDSTRINGEXACT, 0, fullName);
-            if (idx == CB_ERR)
-                return;
-            SendMessage(dlg, CB_SETCURSEL, idx, NULL);
-            CNewTeamTypes::OnSelchangeTeamtypes();
-            SetWindowPos(CNewTeamTypes::GetHandle(), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            CNewTeamTypes::JumpToTeam(m_parent, ID);
         }
         else if (data == 4)
         {
@@ -292,7 +283,7 @@ void CSearhReference::OnSelchangeListbox(HWND hWnd)
                 CNewTag::Create(m_parent);
 
             auto dlg = GetDlgItem(CNewTag::GetHandle(), CNewTag::Controls::SelectedTag);
-            auto idx = SendMessage(dlg, CB_FINDSTRINGEXACT, 0, fullName);
+            auto idx = SendMessage(dlg, CB_FINDSTRINGEXACT, 0, ExtraWindow::GetTagDisplayName(ID));
             if (idx == CB_ERR)
                 return;
             CNewTag::OnSelchangeTag(false, idx);
@@ -300,31 +291,22 @@ void CSearhReference::OnSelchangeListbox(HWND hWnd)
         }
         else if (data == 5)
         {
-            if (CNewTeamTypes::GetHandle() == NULL)
-                CNewTeamTypes::Create(m_parent);
-
-            auto dlg = GetDlgItem(CNewTeamTypes::GetHandle(), CNewTeamTypes::Controls::SelectedTeam);
-            auto idx = SendMessage(dlg, CB_FINDSTRINGEXACT, 0, fullName);
-            if (idx == CB_ERR)
-                return;
-            SendMessage(dlg, CB_SETCURSEL, idx, NULL);
-            CNewTeamTypes::OnSelchangeTeamtypes();
-            SetWindowPos(CNewTeamTypes::GetHandle(), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            CNewTeamTypes::JumpToTeam(m_parent, ID);
         }
         else if (data >= 5000 && data < 5050)
         {
-            if (CNewScript::GetHandle() == NULL)
-                CNewScript::Create(m_parent);
+            if (CNewScript::Instance.GetHandle() == NULL)
+                CNewScript::Instance.Create(m_parent);
 
-            auto dlg = GetDlgItem(CNewScript::GetHandle(), CNewScript::Controls::SelectedScript);
+            auto dlg = GetDlgItem(CNewScript::Instance.GetHandle(), CNewScript::Controls::SelectedScript);
             auto idx = SendMessage(dlg, CB_FINDSTRINGEXACT, 0, ExtraWindow::GetTeamDisplayName(ID));
             if (idx == CB_ERR)
                 return;
             SendMessage(dlg, CB_SETCURSEL, idx, NULL);
-            CNewScript::OnSelchangeScript();
-            CNewScript::SetListBoxSel(data - 5000);
-            CNewScript::OnSelchangeActionListbox();
-            SetWindowPos(CNewScript::GetHandle(), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            CNewScript::Instance.OnSelchangeScript();
+            CNewScript::Instance.SetListBoxSel(data - 5000);
+            CNewScript::Instance.OnSelchangeActionListbox();
+            SetWindowPos(CNewScript::Instance.GetHandle(), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         }
         else if (data >= 262144)
         {
@@ -340,16 +322,7 @@ void CSearhReference::OnSelchangeListbox(HWND hWnd)
     }
     else
     {
-        if (CNewTeamTypes::GetHandle() == NULL)
-            CNewTeamTypes::Create(m_parent);
-
-        auto dlg = GetDlgItem(CNewTeamTypes::GetHandle(), CNewTeamTypes::Controls::SelectedTeam);
-        auto idx = SendMessage(dlg, CB_FINDSTRINGEXACT, 0, fullName);
-        if (idx == CB_ERR)
-            return;
-        SendMessage(dlg, CB_SETCURSEL, idx, NULL);
-        CNewTeamTypes::OnSelchangeTeamtypes();
-        SetWindowPos(CNewTeamTypes::GetHandle(), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        CNewTeamTypes::JumpToTeam(m_parent, ID);
     }
 }
 
@@ -363,9 +336,15 @@ void CSearhReference::Update(bool top)
 
     SendMessage(hFollowActiveWindow, BM_SETCHECK, bFollowActiveWindow ? BST_CHECKED : BST_UNCHECKED, 0);
 
-    while (SendMessage(hListbox, LB_DELETESTRING, 0, NULL) != CB_ERR);
+    auto& objects = Logic::Current();
+    using K = Logic::Kind;
+    using Field = Logic::Field;
+    SendMessage(hListbox, LB_RESETCONTENT, 0, 0);
     int idx = 0;
-    FString tmp;
+    auto append = [&](const FString& text, int data) {
+        const int row = SendMessage(hListbox, LB_INSERTSTRING, idx++, text);
+        if (row >= 0) SendMessage(hListbox, LB_SETITEMDATA, row, data);
+    };
     if (IsTeamType || IsTrigger || IsTag)
     {
         if (IsTeamType)
@@ -375,236 +354,55 @@ void CSearhReference::Update(bool top)
         else if (IsTag)
             SendMessage(hObjectText, WM_SETTEXT, 0, (LPARAM)ExtraWindow::GetTagDisplayName(SearchID));
 
-        if (CMapDataExt::Triggers.empty())
+        const auto target = IsTeamType ? K::Team : IsTrigger ? K::Trigger : K::Tag;
+        std::set<std::tuple<FString, Field, int>> hits;
+        for (const auto kind : {target, K::UnknownParameter})
+            for (const auto& link : objects.References(kind, SearchID))
+                if (auto source = objects.Resolve(link.From))
+                    hits.emplace(source->ID, link.Where == Field::Team2 ? Field::Team1 : link.Where, link.Line);
+        for (const auto& [id, field, line] : hits)
         {
-            CMapDataExt::UpdateTriggers();
-        }
-        for (auto& triggerPair : CMapDataExt::Triggers)
-        {
-            auto& trigger = triggerPair.second;
-            int index = 0;
-            for (auto& e : trigger->Events)
+            FString text;
+            if (field == Field::Event || field == Field::Action)
             {
-                for (auto& ep : e.Params)
-                {
-                    if (ep == SearchID)
-                    {
-                        FString text;
-                        text.Format("%s%s %s[%d]", GetPrefix(1), ExtraWindow::GetTriggerDisplayName(trigger->ID),
-                            Translations::TranslateOrDefault("Event", "Event"), index);
-                        SendMessage(
-                            hListbox,
-                            LB_SETITEMDATA,
-                            SendMessage(hListbox, LB_INSERTSTRING, idx++, text),
-                            1000 + index
-                        );
-                    }
-                }
-                index++;
+                const bool event = field == Field::Event;
+                const auto label = event ? "Event" : "Action";
+                text.Format("%s%s %s[%d]", GetPrefix(1), ExtraWindow::GetTriggerDisplayName(id),
+                    Translations::TranslateOrDefault(label, label), line);
+                append(text, (event ? 1000 : 2000) + line);
             }
-            index = 0;
-            for (auto& a : trigger->Actions)
+            else if (field == Field::Attached)
             {
-                for (auto& ap : a.Params)
-                {
-                    if (ap == SearchID)
-                    {
-                        FString text;
-                        text.Format("%s%s %s[%d]", GetPrefix(1), ExtraWindow::GetTriggerDisplayName(trigger->ID),
-                            Translations::TranslateOrDefault("Action", "Action"), index);
-                        SendMessage(
-                            hListbox,
-                            LB_SETITEMDATA,
-                            SendMessage(hListbox, LB_INSERTSTRING, idx++, text),
-                            2000 + index
-                        );
-                    }
-                }
-                index++;
-            }
-            if (trigger->AttachedTrigger == SearchID)
-            {
-                FString text;
-                text.Format("%s%s %s", GetPrefix(1), ExtraWindow::GetTriggerDisplayName(trigger->ID),
+                text.Format("%s%s %s", GetPrefix(1), ExtraWindow::GetTriggerDisplayName(id),
                     Translations::TranslateOrDefault("SearchReference.AttachedTrigger", "Attached"));
-                SendMessage(
-                    hListbox,
-                    LB_SETITEMDATA,
-                    SendMessage(hListbox, LB_INSERTSTRING, idx++, text),
-                    1000 
-                );
-            }      
-            // 1000+ means events, 2000+ means actions
-        }
-        if (IsTeamType)
-            if (auto pSection = map.GetSection("AITriggerTypes"))
-            {
-                for (auto& pair : pSection->GetEntities())
-                {
-                    //01000139=GM2-ORCA-10,01000138,GoodMid2,1,0,GAWEAT,0100000003000000000000000000000000000000000000000000000000000000,70.000000,30.000000,70.000000,1,0,3,0,<none>,1,1,1
-                    auto atoms = FString::SplitString(map.GetString("AITriggerTypes", pair.first));
-                    if (atoms.size() < 18) continue;
-                    if (atoms[1] == SearchID || atoms[14] == SearchID)
-                    {
-                        auto text = GetPrefix(4) + ExtraWindow::GetAITriggerDisplayName(pair.first);
-                        SendMessage(
-                            hListbox,
-                            LB_SETITEMDATA,
-                            SendMessage(hListbox, LB_INSERTSTRING, idx++, text),
-                            2
-                        );
-                        // 2 means aitrigger
-                    }
-                }
+                append(text, 1000);
             }
+            else if (field == Field::Team1) append(GetPrefix(4) + ExtraWindow::GetAITriggerDisplayName(id), 2);
+            else if (field == Field::TeamTag) append(GetPrefix(0) + ExtraWindow::GetTeamDisplayName(id), 3);
+            else if (field == Field::TagTrigger) append(GetPrefix(5) + ExtraWindow::GetTagDisplayName(id), 4);
+        }
         if (IsTag)
         {
-            if (auto pSection = map.GetSection("TeamTypes"))
+            for (auto kind : {MapObjects::Kind::Building, MapObjects::Kind::Aircraft, MapObjects::Kind::Unit,
+                MapObjects::Kind::Infantry, MapObjects::Kind::CellTag})
             {
-                for (auto& [_, id] : pSection->GetEntities())
+                const auto& pool = MapObjects::Objects(kind);
+                for (auto handle : pool.Tagged(SearchID))
                 {
-                    if (auto pTag = map.TryGetString(id, "Tag"))
+                    const auto& obj = *pool.Resolve(handle);
+                    FString text;
+                    if (kind == MapObjects::Kind::CellTag)
+                        text.Format("%s %d, %d", GetPrefix(9), obj.Y, obj.X);
+                    else
                     {
-                        if (SearchID == *pTag)
-                        {
-                            auto text = GetPrefix(0) + ExtraWindow::GetTeamDisplayName(id);
-                            SendMessage(
-                                hListbox,
-                                LB_SETITEMDATA,
-                                SendMessage(hListbox, LB_INSERTSTRING, idx++, text),
-                                3
-                            );
-                            // 3 means tag in team
-                        }
-                    }
-                }
-            }
-            if (auto pObjSection = CINIExt::CurrentDocument->GetSection("Structures"))
-            {
-                for (auto& pair : pObjSection->GetEntities())
-                {
-					auto atoms = FString::SplitString(pair.second, 6);
-					auto& X = atoms[4];
-                    auto& Y = atoms[3];
-					auto& tag = atoms[6];
-					auto& id = atoms[1];
-                    if (tag == SearchID)
-                    {
-						FString text;
-						auto uiname = CViewObjectsExt::QueryUIName(id);
-                        if (uiname != id && uiname != "")
-							text.Format("%s%s (%s) (%s, %s)", GetPrefix(8), uiname, id, Y, X);
+                        const auto uiName = CViewObjectsExt::QueryUIName(obj.TypeID);
+                        if (uiName != obj.TypeID && !uiName.IsEmpty())
+                            text.Format("%s%s (%s) (%d, %d)", GetPrefix(8), uiName, obj.TypeID, obj.Y, obj.X);
                         else
-                            text.Format("%s%s (%s, %s)", GetPrefix(8), id, Y, X);
-                        SendMessage(
-                            hListbox,
-                            LB_SETITEMDATA,
-                            SendMessage(hListbox, LB_INSERTSTRING, idx++, text),
-                            262144 + atoi(Y) * 512 + atoi(X)
-                        );
-                        // 262144+ means coord
+                            text.Format("%s%s (%d, %d)", GetPrefix(8), obj.TypeID, obj.Y, obj.X);
                     }
-                }
-            }
-            if (auto pObjSection = CINIExt::CurrentDocument->GetSection("Aircraft"))
-            {
-                for (auto& pair : pObjSection->GetEntities())
-                {
-					auto atoms = FString::SplitString(pair.second, 7);
-					auto& X = atoms[4];
-                    auto& Y = atoms[3];
-					auto& tag = atoms[7];
-					auto& id = atoms[1];
-                    if (tag == SearchID)
-                    {
-						FString text;
-						auto uiname = CViewObjectsExt::QueryUIName(id);
-                        if (uiname != id && uiname != "")
-							text.Format("%s%s (%s) (%s, %s)", GetPrefix(8), uiname, id, Y, X);
-                        else
-                            text.Format("%s%s (%s, %s)", GetPrefix(8), id, Y, X);
-                        SendMessage(
-                            hListbox,
-                            LB_SETITEMDATA,
-                            SendMessage(hListbox, LB_INSERTSTRING, idx++, text),
-                            262144 + atoi(Y) * 512 + atoi(X)
-                        );
-                        // 262144+ means coord
-                    }
-                }
-            }
-            if (auto pObjSection = CINIExt::CurrentDocument->GetSection("Units"))
-            {
-                for (auto& pair : pObjSection->GetEntities())
-                {
-					auto atoms = FString::SplitString(pair.second, 7);
-					auto& X = atoms[4];
-                    auto& Y = atoms[3];
-					auto& tag = atoms[7];
-					auto& id = atoms[1];
-                    if (tag == SearchID)
-                    {
-						FString text;
-						auto uiname = CViewObjectsExt::QueryUIName(id);
-                        if (uiname != id && uiname != "")
-							text.Format("%s%s (%s) (%s, %s)", GetPrefix(8), uiname, id, Y, X);
-                        else
-                            text.Format("%s%s (%s, %s)", GetPrefix(8), id, Y, X);
-                        SendMessage(
-                            hListbox,
-                            LB_SETITEMDATA,
-                            SendMessage(hListbox, LB_INSERTSTRING, idx++, text),
-                            262144 + atoi(Y) * 512 + atoi(X)
-                        );
-                        // 262144+ means coord
-                    }
-                }
-            }
-            if (auto pObjSection = CINIExt::CurrentDocument->GetSection("Infantry"))
-            {
-                for (auto& pair : pObjSection->GetEntities())
-                {
-					auto atoms = FString::SplitString(pair.second, 8);
-					auto& X = atoms[4];
-                    auto& Y = atoms[3];
-					auto& tag = atoms[8];
-					auto& id = atoms[1];
-                    if (tag == SearchID)
-                    {
-						FString text;
-						auto uiname = CViewObjectsExt::QueryUIName(id);
-                        if (uiname != id && uiname != "")
-							text.Format("%s%s (%s) (%s, %s)", GetPrefix(8), uiname, id, Y, X);
-                        else
-                            text.Format("%s%s (%s, %s)", GetPrefix(8), id, Y, X);
-                        SendMessage(
-                            hListbox,
-                            LB_SETITEMDATA,
-                            SendMessage(hListbox, LB_INSERTSTRING, idx++, text),
-                            262144 + atoi(Y) * 512 + atoi(X)
-                        );
-                        // 262144+ means coord
-                    }
-                }
-            }
-            if (auto pSection = CINIExt::CurrentDocument->GetSection("CellTags"))
-            {
-                for (auto& pairObj : pSection->GetEntities())
-                {
-                    if (pairObj.second== SearchID)
-                    {
-                        int X = atoi(pairObj.first) / 1000;
-                        int Y = atoi(pairObj.first) % 1000;
-
-                        FString text;
-						text.Format("%s %d, %d", GetPrefix(9), Y, X);
-						SendMessage(
-							hListbox,
-							LB_SETITEMDATA,
-							SendMessage(hListbox, LB_INSERTSTRING, idx++, text),
-							262144 + Y * 512 + X);
-                            // 262144+ means coord
-					}
+                    SendMessage(hListbox, LB_SETITEMDATA,
+                        SendMessage(hListbox, LB_INSERTSTRING, idx++, text), 262144 + obj.Y * 512 + obj.X);
                 }
             }
         }
@@ -802,65 +600,26 @@ void CSearhReference::Update(bool top)
                 }
             }
         }
-        if (auto pSection = map.GetSection("ScriptTypes"))
+        for (const auto& item : objects.Sorted(K::Script))
         {
-            for (const auto& [_, id] : pSection->GetEntities())
+            const auto& script = static_cast<const Logic::Script&>(*item);
+            int row = -1;
+            for (const auto& line : script.Lines)
             {
-                if (auto pScript = map.GetSection(id))
-                {
-                    FString key;
-                    for (int i = 0; i < 50; i++)
-                    {
-                        key.Format("%d", i);
-                        if (map.KeyExists(id, key))
-                        {
-                            auto atoms = FString::SplitString(map.GetString(id, key), 1);
-                            int action = atoi(atoms[0]);
-                            int param = atoi(atoms[1]);
-                            if (LocalVariableScripts.find(action) != LocalVariableScripts.end())
-                            {
-                                int targetParam = 0;
-                                switch (LocalVariableScripts[action])
-                                {
-                                case ScriptParamPos::normal:
-                                    targetParam = param;
-                                    break;
-                                case ScriptParamPos::low:
-                                    targetParam = LOWORD(param);
-                                    break;
-                                case ScriptParamPos::high:
-                                    targetParam = HIWORD(param);
-                                    break;
-                                default:
-                                    continue;
-                                    break;
-                                }
-                                if (atoi(SearchID) == targetParam)
-                                {
-                                    FString text;
-                                    text.Format("%s%s %s[%d]", GetPrefix(3), ExtraWindow::GetTeamDisplayName(id), Translations::TranslateOrDefault("SearchReferenceScriptLine", "Line"), i + 1);
-
-                                    SendMessage(
-                                        hListbox,
-                                        LB_SETITEMDATA,
-                                        SendMessage(hListbox, LB_INSERTSTRING, idx++, text),
-                                        5000 + i
-                                    );
-                                    // 5000+ means script and line
-                                }
-                            }
-
-                        }
-                        else
-                        {
-                            break;
-                        }
-                    }
-                }
+                ++row;
+                auto pos = LocalVariableScripts.find(line.Action);
+                if (pos == LocalVariableScripts.end()) continue;
+                const int target = pos->second == ScriptParamPos::low ? LOWORD(line.Number) :
+                    pos->second == ScriptParamPos::high ? HIWORD(line.Number) : line.Number;
+                if (atoi(SearchID) != target) continue;
+                FString description;
+                description.Format("%s%s %s[%d]", GetPrefix(3), script.DisplayName,
+                    Translations::TranslateOrDefault("SearchReferenceScriptLine", "Line"), line.Slot + 1);
+                append(description, 5000 + row);
             }
         }
 
-        for (const auto& [id, trigger] : CMapDataExt::Triggers)
+        for (const auto& [id, trigger] : CMapDataExt::Triggers())
         {
             int i = 0;
             for (const auto& eve : trigger->Events)
@@ -945,86 +704,31 @@ void CSearhReference::Update(bool top)
     else
     {
         SendMessage(hObjectText, WM_SETTEXT, 0, (LPARAM)ExtraWindow::GetTeamDisplayName(SearchID));
-        if (auto pSection = map.GetSection("TeamTypes"))
-        {
-            for (auto& pair : pSection->GetEntities())
-            {
-                auto refTaskforce = map.GetString(pair.second, "TaskForce");
-                auto refScript = map.GetString(pair.second, "Script");
-                if (SearchID == refTaskforce|| SearchID == refScript)
-                {
-                    auto text = GetPrefix(0) + ExtraWindow::GetTeamDisplayName(pair.second);
-                    SendMessage(hListbox, LB_INSERTSTRING, idx++, 
-                        text);
-                }
-            }
-        }
+        FSet teams;
+        for (const auto kind : { K::TaskForce, K::Script })
+            for (const auto& ref : objects.References(kind, SearchID))
+                if (ref.From.Type == K::Team)
+                    if (auto team = objects.Resolve(ref.From)) teams.insert(team->ID);
+        for (const auto& id : teams) append(GetPrefix(0) + ExtraWindow::GetTeamDisplayName(id), 3);
     }
 
     if (IsTrigger)
     {
-        if (auto trigger = CMapDataExt::GetTrigger(SearchID))
-        {    
-            FHashSet AllTags;
-            FHashSet AllTeamtypes;
-            FSet Triggers;
-            FSet Tags;
-            FSet Teamtypes;
-            if (auto pSection = map.GetSection("Tags"))
+        if (auto trigger = objects.Get<Trigger>(SearchID))
+        {
+            FSet Triggers, Tags, Teamtypes;
+            for (const auto& link : objects.Targets(trigger->Id))
             {
-                for (auto& [id, _] : pSection->GetEntities())
-                {
-                    AllTags.insert(id);
-                }
+                if (link.Where != Field::Action && link.Where != Field::Event) continue;
+                const auto& id = link.ID;
+                auto refers = [&](K type) {
+                    return (link.Type == type || link.Type == K::UnknownParameter) && objects.Find(type, id);
+                };
+                if (refers(K::Tag)) Tags.insert(id);
+                if (refers(K::Team)) Teamtypes.insert(id);
+                if (refers(K::Trigger)) Triggers.insert(id);
             }
-            if (auto pSection = map.GetSection("TeamTypes"))
-            {
-                for (auto& [_, id] : pSection->GetEntities())
-                {
-                    AllTeamtypes.insert(id);
-                }
-            }
-
-            for (auto& eve : trigger->Events)
-            {
-                for (auto& p : eve.Params)
-                {
-                    if (p == "0") continue;
-                    if (AllTags.contains(p))
-                    {
-                        Tags.insert(p);
-                    }
-                    if (CMapDataExt::Triggers.contains(p))
-                    {
-                        Triggers.insert(p);
-                    }
-                    if (AllTeamtypes.contains(p))
-                    {
-                        Teamtypes.insert(p);
-                    }
-                }
-            }
-            for (auto& act : trigger->Actions)
-            {
-                for (auto& p : act.Params)
-                {
-                    if (p == "0") continue;
-                    if (AllTags.contains(p))
-                    {
-                        Tags.insert(p);
-                    }
-                    if (CMapDataExt::Triggers.contains(p))
-                    {
-                        Triggers.insert(p);
-                    }
-                    if (AllTeamtypes.contains(p))
-                    {
-                        Teamtypes.insert(p);
-                    }
-                }
-            }
-
-            if (!trigger->AttachedTrigger.IsEmpty() && CMapDataExt::Triggers.contains(trigger->AttachedTrigger))
+            if (!trigger->AttachedTrigger.IsEmpty() && CMapDataExt::Triggers().contains(trigger->AttachedTrigger))
             {
                 auto text = GetPrefix(10) + ExtraWindow::GetTriggerDisplayName(trigger->AttachedTrigger);
                 SendMessage(

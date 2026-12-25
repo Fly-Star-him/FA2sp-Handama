@@ -168,6 +168,7 @@ BOOL CNewPropertyInfantry::OnInitDialog(HWND hDlg)
         m_totalHealth = m_totalHealth < 0 ? 0 : (m_totalHealth > 256 ? 256 : m_totalHealth);
         HWND hTrack = GetDlgItem(hDlg, 1315);
         if (hTrack)
+            DarkTheme::ApplyNativeControlTheme(hTrack);
             SendMessage(hTrack, TBM_SETRANGE, TRUE, MAKELONG(0, 256));
         SyncHealthDisplay(hDlg, true);
     }
@@ -177,7 +178,7 @@ BOOL CNewPropertyInfantry::OnInitDialog(HWND hDlg)
     if (hDirection)
     {
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hDirection, nullptr, true);
+        vcb->Attach(hDirection, true);
         vcb->SetAutoSearchRestriction(&allowFilter);
         const char* directionKeys[] = {
             "Direction.NorthEast", "Direction.East", "Direction.SouthEast", "Direction.South",
@@ -210,7 +211,7 @@ BOOL CNewPropertyInfantry::OnInitDialog(HWND hDlg)
     if (hState)
     {
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hState, nullptr, false);
+        vcb->Attach(hState, false);
         for (int i = 0; i < CMapDataExt::TechnoStates.size(); ++i)
         {
             const auto& state = CMapDataExt::TechnoStates[i];
@@ -235,21 +236,10 @@ BOOL CNewPropertyInfantry::OnInitDialog(HWND hDlg)
     {
         TempValueHolder tmp(CMapDataExt::IsInitingPropertyDialog, true);
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hHouse, nullptr, false);
-        ExtraWindow::LoadParams_Houses(*vcb, CMapData::Instance->IsMultiOnly(), false, ExtConfigs::PlayerAtXForTechnos);
+        vcb->Attach(hHouse, false);
+        ExtraWindow::LoadParams_Houses(*vcb, CMapData::Instance->IsMultiOnly(), false,
+            ExtConfigs::PlayerAtXForTechnos, CString_House);
         m_comboBoxes[hHouse] = std::move(vcb);
-        if (!CString_House.IsEmpty())
-        {
-			int index = m_comboBoxes[hHouse]->FindStringExact(Translations::ParseHouseName(CString_House, true));
-			if (index != CB_ERR)
-            {
-                m_comboBoxes[hHouse]->SetCurSel(index);
-            }
-            else
-            {
-                m_comboBoxes[hHouse]->SetCurSel(0);
-            }
-		}
     }
 
     // Tag combo (1083) - VirtualComboBoxEx
@@ -257,7 +247,8 @@ BOOL CNewPropertyInfantry::OnInitDialog(HWND hDlg)
     if (hTag)
     {
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hTag, &ExtConfigs::SortByLabelName_Tag, true);
+        vcb->Attach(hTag);
+        vcb->EnableSortMenu("ComboSort.InfantryProperties.Tag", "SortByLabelName.Tag");
         ExtraWindow::LoadParams_Tags(*vcb, true);
         m_comboBoxes[hTag] = std::move(vcb);
 
@@ -268,7 +259,7 @@ BOOL CNewPropertyInfantry::OnInitDialog(HWND hDlg)
 			{
                 FString name;
                 name.Format("%s - %s", CString_Tag, 
-                    FString::GetParam(CINIExt::CurrentDocument->GetString("Tags", CString_Tag, "0,MISSING,01000000"), 1));
+                    ExtraWindow::GetTagName(CString_Tag));
                 index = m_comboBoxes[hTag]->FindStringExact(name);
             }
             else
@@ -296,7 +287,7 @@ BOOL CNewPropertyInfantry::OnInitDialog(HWND hDlg)
     if (hAbove)
     {
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hAbove, nullptr, true);
+        vcb->Attach(hAbove, true);
         vcb->SetAutoSearchRestriction(&allowFilter);
         vcb->AddString("0");
         vcb->AddString("1");
@@ -316,7 +307,7 @@ BOOL CNewPropertyInfantry::OnInitDialog(HWND hDlg)
     if (hAutoNO)
     {
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hAutoNO, nullptr, true);
+        vcb->Attach(hAutoNO, true);
         vcb->SetAutoSearchRestriction(&allowFilter);
         vcb->AddString("0");
         vcb->AddString("1");
@@ -336,7 +327,7 @@ BOOL CNewPropertyInfantry::OnInitDialog(HWND hDlg)
     if (hVeteran)
     {
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hVeteran, nullptr, true);
+        vcb->Attach(hVeteran, true);
         vcb->SetAutoSearchRestriction(&allowFilter);
         const char* veteranKeys[] = {
             "ObjectInfo.Veterancy.Rookie", "ObjectInfo.Veterancy.Veteran", "ObjectInfo.Veterancy.Elite"
@@ -365,7 +356,7 @@ BOOL CNewPropertyInfantry::OnInitDialog(HWND hDlg)
     if (hAutoYES)
     {
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hAutoYES, nullptr, true);
+        vcb->Attach(hAutoYES, true);
         vcb->SetAutoSearchRestriction(&allowFilter);
         vcb->AddString("0");
         vcb->AddString("1");

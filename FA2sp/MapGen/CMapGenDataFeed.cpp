@@ -94,6 +94,16 @@ namespace
             return written;
         }
 
+        bool GetOverlayTypeNames(std::vector<std::string>& out) const override
+        {
+            const auto names = Variables::RulesMap.ParseIndicies("OverlayTypes", true);
+            out.clear();
+            out.reserve(names.size());
+            for (const auto& name : names)
+                out.emplace_back(name.GetString());
+            return true;
+        }
+
     private:
         static CINI* Pick(const char* file)
         {
@@ -135,8 +145,6 @@ void CMapGenDataFeed::InstallIniSource()
     {
         RandomMapGenerator::s_iniSource = &source;
         installed = true;
-        Logger::Debug("[MapGen] INI source = FA2 CINI (rules sections %u)\n",
-                      static_cast<unsigned>(CINI::Rules->Dict.size()));
     }
 }
 
@@ -173,42 +181,14 @@ bool CMapGenDataFeed::BuildTileCellAttrs(
         const CTileTypeClass& type = CMapDataExt::TileData[i];
         std::vector<TileCellAttr>& row = out[static_cast<size_t>(i)];
 
-        const int cells = static_cast<int>(type.TileBlockCount);
-        if (cells <= 0 || type.TileBlockDatas == nullptr)
+        const int cells = static_cast<int>(type.Width) * type.Height;
+        if (type.Width <= 0 || type.Height <= 0 || cells > 4096 || type.TileBlockDatas == nullptr)
             continue;
 
         row.resize(static_cast<size_t>(cells));
-        for (int k = 0; k < cells; ++k)
+        for (int k = 0; k < (std::min)(cells, static_cast<int>(type.TileBlockCount)); ++k)
         {
-            const CTileBlockClass& block = type.TileBlockDatas[k];
-            TileCellAttr& attr = row[static_cast<size_t>(k)];
-
-            // One block per TMP sub-cell, so HasValidImage is the per-cell
-            // "this frame exists" flag the generator tests in
-            // RecalculateCellAttributes (a false there wipes the cell to bare
-            // floor).
-            attr.hasFrame = (block.HasValidImage != FALSE);
-            attr.terrainType = static_cast<unsigned char>(block.TerrainType);
-            attr.rampType = block.RampType;
-
-            // The cell grid lives on the tile type, not on each block.
-            attr.cellsInX = type.Width;
-            attr.cellsInY = type.Height;
-
-            attr.extra4 = block.XMinusExX;
-            attr.extra24 = block.YMinusExY;
-
-            // flags36 has no FA2 counterpart. The only reader is
-            // TileCellImageInfo, and all it feeds is cell->ZAdjust - a render
-            // field this integration never uses.
-            attr.flags36 = 0;
-
-            attr.radarRedLeft = block.RadarColorLeft.R;
-            attr.radarGreenLeft = block.RadarColorLeft.G;
-            attr.radarBlueLeft = block.RadarColorLeft.B;
-            attr.radarRedRight = block.RadarColorRight.R;
-            attr.radarGreenRight = block.RadarColorRight.G;
-            attr.radarBlueRight = block.RadarColorRight.B;
+            row[static_cast<size_t>(k)] = ConvertTileBlock(type.TileBlockDatas[k], type.Width, type.Height);
         }
     }
 
@@ -225,14 +205,6 @@ bool CMapGenDataFeed::Apply(RandomMapGenerator& rmg)
         Logger::Error("[MapGen] TileData is empty - load a map first.\n");
         return false;
     }
-
-    const size_t withFrame = static_cast<size_t>(std::count_if(
-        attrs.begin(), attrs.end(),
-        [](const std::vector<TileCellAttr>& v) { return !v.empty(); }));
-
-    Logger::Debug("[MapGen] tileCellAttrs: %u tile indices, %u carry a frame\n",
-                  static_cast<unsigned>(attrs.size()),
-                  static_cast<unsigned>(withFrame));
 
     rmg.SetTileCellAttrs(std::move(attrs));
     RandomMapGenerator::s_bUseHostData = true;

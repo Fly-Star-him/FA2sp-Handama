@@ -1,4 +1,5 @@
 #include "Body.h"
+#include "../../MapObjects/CellLayers.h"
 #include "../../Miscs/Hooks.INI.h"
 
 #include "../../FA2sp.h"
@@ -9,6 +10,7 @@
 #include "../CMapData/HeightGenerator.h"
 #include "../CFinalSunApp/Body.h"
 #include "../CTileSetBrowserView/Body.h"
+#include "../CTileSetBrowserFrame/TabPages/MapObjectList.h"
 #include <CMapData.h>
 #include <CLoading.h>
 #include <CInputMessageBox.h>
@@ -28,6 +30,7 @@
 #include "../../ExtraWindow/CNewHouse/CNewHouse.h"
 #include "../../ExtraWindow/CObjectSearch/CObjectSearch.h"
 #include "../../ExtraWindow/CLuaConsole/CLuaConsole.h"
+#include "../../ExtraWindow/CFScriptConsole/CFScriptConsole.h"
 #include "../../ExtraWindow/CNewLocalVariables/CNewLocalVariables.h"
 #include "../../ExtraWindow/CFA2spOptions/CFA2spOptions.h"
 #include "../../ExtraWindow/CNewTag/CNewTag.h"
@@ -169,8 +172,22 @@ BOOL CFinalSunDlgExt::OnCommandExt(WPARAM wParam, LPARAM lParam)
 				CViewObjectsExt::InitPropertyDlgFromProperty = true;
 				if (wmID == 30020)
 				{
-					CViewObjectsExt::ObjectFilterCT.clear();
-					CViewObjectsExt::ObjectFilterCT = FString::SplitString(result);
+					auto& tags = CViewObjectsExt::ObjectFilterCT;
+					tags.clear();
+					// Expand shortened numeric IDs once when the filter changes.
+					for (const auto& name : FString::SplitString(result))
+					{
+						tags.emplace(name);
+						if (!STDHelpers::IsNumber(name))
+							continue;
+						const int number = atoi(name);
+						if (number >= 0 && number < 1000000)
+						{
+							FString fullId;
+							fullId.Format("%08d", number + 1000000);
+							tags.emplace(std::move(fullId));
+						}
+					}
 					if (STDHelpers::IsNullOrWhitespace(result))
 						CheckMenuItem(hMenu, id, MF_UNCHECKED);
 
@@ -703,33 +720,32 @@ BOOL CFinalSunDlgExt::OnCommandExt(WPARAM wParam, LPARAM lParam)
 		auto pTSB = (CTileSetBrowserFrameExt*)CFinalSunDlg::Instance()->MyViewFrame.pTileSetBrowserFrame;
 		pTSB->OnBNTileManagerClicked();
 	}
-	else if (wmID == 40138)
+	else if (wmID == 40138 || wmID == 41283)
 	{
-		if (CNewTeamTypes::GetHandle() == NULL)
-			CNewTeamTypes::Create((CFinalSunDlg*)this);
+		auto& editor = wmID == 41283 ? CNewTeamTypes::Combined : CNewTeamTypes::Instance;
+		if (!editor.GetHandle())
+			editor.Create((CFinalSunDlg*)this);
 		else
-		{
-			::SendMessage(CNewTeamTypes::GetHandle(), 114514, 0, 0);
-		}
+			::SendMessage(editor.GetHandle(), 114514, 0, 0);
 
 	}
 	else if (wmID == 40139)
 	{
-		if (CNewTaskforce::GetHandle() == NULL)
-			CNewTaskforce::Create((CFinalSunDlg*)this);
+		if (CNewTaskforce::Instance.GetHandle() == NULL)
+			CNewTaskforce::Instance.Create((CFinalSunDlg*)this);
 		else
 		{
-			::SendMessage(CNewTaskforce::GetHandle(), 114514, 0, 0);
+			::SendMessage(CNewTaskforce::Instance.GetHandle(), 114514, 0, 0);
 		}
 
 	}
 	else if (wmID == 40150)
 	{
-		if (CNewScript::GetHandle() == NULL)
-			CNewScript::Create((CFinalSunDlg*)this);
+		if (CNewScript::Instance.GetHandle() == NULL)
+			CNewScript::Instance.Create((CFinalSunDlg*)this);
 		else
 		{
-			::SendMessage(CNewScript::GetHandle(), 114514, 0, 0);
+			::SendMessage(CNewScript::Instance.GetHandle(), 114514, 0, 0);
 		}
 
 	}
@@ -838,6 +854,11 @@ BOOL CFinalSunDlgExt::OnCommandExt(WPARAM wParam, LPARAM lParam)
 		{
 			CMeasurementToolbox::ShowMeasurementToolbox();
 		}
+		return TRUE;
+	}
+	else if (wmID == 40135)
+	{
+		CFScriptConsole::Show(GetSafeHwnd());
 		return TRUE;
 	}
 	else if (wmID == 40158)
@@ -982,7 +1003,8 @@ BOOL CFinalSunDlgExt::OnCommandExt(WPARAM wParam, LPARAM lParam)
 				const auto&& buildings = Variables::RulesMap.GetSection("BuildingTypes");
 				for (auto& [_, ID] : buildings)
 				{
-					if (Variables::RulesMap.GetBool(ID, "InvisibleInGame"))
+					if (CINI::Rules->GetBool(ID, "InvisibleInGame")
+						|| CINIExt::CurrentDocument->GetBool(ID, "InvisibleInGame"))
 						CIsoViewExt::MapRendererIgnoreObjects.insert(ID);
 				}
 				const auto& overlays = Variables::RulesMap.ParseIndicies("OverlayTypes", true);
@@ -1928,16 +1950,16 @@ BOOL CFinalSunDlgExt::OnCommandExt(WPARAM wParam, LPARAM lParam)
 			::SendMessage(CNewINIEditor::GetHandle(), 114514, 0, 0);
 			return TRUE;
 		}
-		else if (hWnd == CNewScript::GetHandle()) {
-			::SendMessage(CNewScript::GetHandle(), 114514, 0, 0);
+		else if (hWnd == CNewScript::Instance.GetHandle()) {
+			::SendMessage(CNewScript::Instance.GetHandle(), 114514, 0, 0);
 			return TRUE;
 		}
-		else if (hWnd == CNewTaskforce::GetHandle()) {
-			::SendMessage(CNewTaskforce::GetHandle(), 114514, 0, 0);
+		else if (hWnd == CNewTaskforce::Instance.GetHandle()) {
+			::SendMessage(CNewTaskforce::Instance.GetHandle(), 114514, 0, 0);
 			return TRUE;
 		}
-		else if (hWnd == CNewTeamTypes::GetHandle()) {
-			::SendMessage(CNewTeamTypes::GetHandle(), 114514, 0, 0);
+		else if (hWnd == CNewTeamTypes::Instance.GetHandle() || hWnd == CNewTeamTypes::Combined.GetHandle()) {
+			::SendMessage(hWnd, 114514, 0, 0);
 			return TRUE;
 		}
 		else if (hWnd == CSearhReference::GetHandle()) {
@@ -1972,6 +1994,10 @@ BOOL CFinalSunDlgExt::OnCommandExt(WPARAM wParam, LPARAM lParam)
 			::SendMessage(CCsfEditor::GetHandle(), 114514, 0, 0);
 			return TRUE;
 		}
+		else if (hWnd == CFScriptConsole::GetHandle()) {
+			CFScriptConsole::Show(GetSafeHwnd());
+			return TRUE;
+		}
 		else if (hWnd == CLuaConsole::GetHandle()) {
 			::SendMessage(CLuaConsole::GetHandle(), 114514, 0, 0);
 			return TRUE;
@@ -1980,8 +2006,8 @@ BOOL CFinalSunDlgExt::OnCommandExt(WPARAM wParam, LPARAM lParam)
 			::SendMessage(CBatchTrigger::GetHandle(), 114514, 0, 0);
 			return TRUE;
 		}
-		else if (hWnd == CNewTaskforce::GetHandle()) {
-			::SendMessage(CNewTaskforce::GetHandle(), 114514, 0, 0);
+		else if (hWnd == CNewTaskforce::Instance.GetHandle()) {
+			::SendMessage(CNewTaskforce::Instance.GetHandle(), 114514, 0, 0);
 			return TRUE;
 		}
 		else if (hWnd == CNewHouse::GetHandle()) {
@@ -2209,76 +2235,31 @@ bool CFinalSunDlgExt::DeleteMousePointedObjects(int X, int Y)
 
 	auto cell = CMapData::Instance->GetCellAt(X, Y);
 
-	bool deleted = false;
-	int infIndex = CIsoViewExt::GetSelectedSubcellInfantryIdx(X, Y);
-	int infCount = CMapDataExt::GetExtension()->GetInfantryCountAt(CMapData::Instance->GetCoordIndex(X, Y));
-	if (ExtConfigs::InfantrySubCell_Edit && (infCount == 1 || infIndex != -1)
-		&& cell->Structure == -1 && cell->Unit == -1 && cell->Aircraft == -1
-		&& cell->Terrain == -1 && cell->Smudge == -1)
+	using namespace MapObjects;
+	LayerSelection targets;
+	const auto layers = CellLayers::At(X, Y);
+	for (auto kind : {Kind::Infantry, Kind::Building, Kind::Unit, Kind::Aircraft})
+		targets.Add(layers, kind, Layers::All);
+	int flags = targets.Flags();
+	if (cell->Terrain >= 0) flags |= ObjectRecord::RecordType::Terrain;
+	if (cell->Smudge >= 0) flags |= ObjectRecord::RecordType::Smudge;
+	if (flags)
 	{
-		makeOrAppendRecord(ObjectRecord::RecordType::Infantry);
-		CMapData::Instance->DeleteInfantryData(infIndex);
-		return true;
-	}
-	else
-	{
-		if (cell->Infantry[0] != -1)
-		{
-			makeOrAppendRecord(ObjectRecord::RecordType::Infantry);
-			CMapData::Instance->DeleteInfantryData(cell->Infantry[0]);
-			deleted = true;
-		}
-		if (cell->Infantry[1] != -1)
-		{
-			makeOrAppendRecord(ObjectRecord::RecordType::Infantry);
-			CMapData::Instance->DeleteInfantryData(cell->Infantry[1]);
-			deleted = true;
-		}
-		if (cell->Infantry[2] != -1)
-		{
-			makeOrAppendRecord(ObjectRecord::RecordType::Infantry);
-			CMapData::Instance->DeleteInfantryData(cell->Infantry[2]);
-			deleted = true;
-		}
-		if (cell->Structure != -1)
-		{
-			makeOrAppendRecord(ObjectRecord::RecordType::Building);
-			CMapData::Instance->DeleteBuildingData(cell->Structure);
-			deleted = true;
-		}
-		if (cell->Unit != -1)
-		{
-			makeOrAppendRecord(ObjectRecord::RecordType::Unit);
-			CMapData::Instance->DeleteUnitData(cell->Unit);
-			deleted = true;
-		}
-		if (cell->Aircraft != -1)
-		{
-			makeOrAppendRecord(ObjectRecord::RecordType::Aircraft);
-			CMapData::Instance->DeleteAircraftData(cell->Aircraft);
-			deleted = true;
-		}
-		if (cell->Terrain != -1)
-		{
-			makeOrAppendRecord(ObjectRecord::RecordType::Terrain);
-			CMapData::Instance->DeleteTerrainData(cell->Terrain);
-			deleted = true;
-		}
-		if (cell->Smudge != -1)
-		{
-			makeOrAppendRecord(ObjectRecord::RecordType::Smudge);
-			CMapData::Instance->DeleteSmudgeData(cell->Smudge);
-			deleted = true;
-		}
+		makeOrAppendRecord(flags);
+		targets.Erase();
+		if (cell->Terrain >= 0) CMapData::Instance->DeleteTerrainData(cell->Terrain);
+		if (cell->Smudge >= 0) CMapData::Instance->DeleteSmudgeData(cell->Smudge);
 	}
 	CIsoViewExt::HistoryRecord_IsHoldingLButton = false;
 	ObjectRecord::ObjectRecord_HoldingPtr = nullptr;
 
-	return deleted;
+	return flags != 0;
 }
 
 BOOL CFinalSunDlgExt::PreTranslateMessageExt(MSG* pMsg)
 {
+	if (CViewObjectsExt::LoadingBrowser)
+		CViewObjectsExt::SetBrowserLoad(false);
 	if (pMsg->message == WM_SYSKEYDOWN || pMsg->message == WM_SYSKEYUP) {
 		if (pMsg->wParam == VK_MENU) {
 			return TRUE;
@@ -2287,7 +2268,8 @@ BOOL CFinalSunDlgExt::PreTranslateMessageExt(MSG* pMsg)
 		// active window, no matter which control inside it has the focus.
 		if (pMsg->message == WM_SYSKEYDOWN &&
 			(pMsg->wParam == 'X' || pMsg->wParam == 'C' || pMsg->wParam == 'V')) {
-			if (CNewScript::HandleClipboardShortcut(pMsg->wParam) ||
+			if (CNewScript::Combined.HandleClipboardShortcut(pMsg->wParam) ||
+				CNewScript::Instance.HandleClipboardShortcut(pMsg->wParam) ||
 				CNewTrigger::HandleClipboardShortcut(pMsg->wParam)) {
 				return TRUE;
 			}
@@ -2295,6 +2277,11 @@ BOOL CFinalSunDlgExt::PreTranslateMessageExt(MSG* pMsg)
 	}
 	switch (pMsg->message)
 	{
+	// A stroke can end over another control instead of the map view.
+	case WM_LBUTTONUP:
+	case WM_NCLBUTTONUP:
+		MapObjectList::Instance.EndPlacement();
+		break;
 	case WM_TIMER:
 	{
 		// Animation preview: frames are advanced by a timer on the main dialog

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <CLoading.h>
+#include "../../Miscs/RemapColor.h"
 #include "../FA2Expand.h"
 #include "Body.Cipher.h"
 #include "../../FA2sp/Helpers/FString.h"
@@ -8,6 +9,7 @@
 #include <CShpFile.h>
 #include <CMapData.h>
 #include <vector>
+#include <span>
 #include <array>
 #include <algorithm>
 #include <mutex>
@@ -18,10 +20,12 @@
 #include <CPalette.h>
 #include <Drawing.h>
 #include <fstream>
+#include <functional>
 #include <set>
 
 #include "../../Extra/MixCipher.h"
 
+namespace BuildingAnimation { class Loader; }
 class ImageDataClass;
 class Palette;
 struct TextureResource;
@@ -58,6 +62,7 @@ public:
 	};
 	BuildingClipOffset ClipOffsets;
 	bool IsEmptyImage;
+	short BuildingAnchorOffset = 0; // vertical displacement of the origin after cropping
 	static inline bool IsVisibleImage(const ImageDataClassSafe* pData)
 	{
 		return pData && pData->pImageBuffer && !pData->IsEmptyImage;
@@ -67,7 +72,7 @@ public:
 		return pData && pData->pImageBuffer;
 	}
 	TextureResource* GetTexture(Palette* newPal = nullptr, bool isAlphaImage = false);
-	TextureResource* GetColoredTexture(Palette* newPal, BGRStruct color);
+	TextureResource* GetColoredTexture(Palette* newPal, RemapColor color);
 
 	// Building horizontal slice texture (30px strips, aligned so FullHeight/2 is a cut line)
 	struct BuildingTextureSlice
@@ -76,7 +81,7 @@ public:
 		int deltaY;		// Y offset from image top (add to y when rendering)
 		int indexOffset;	// 0 = slice with bottom at FullHeight/2, positive = below, negative = above
 	};
-	std::vector<BuildingTextureSlice> GetBuildingColoredTextures(Palette* coloredPal, BGRStruct color);
+	std::span<const BuildingTextureSlice> GetBuildingColoredTextures(Palette* palette, RemapColor color, bool remap);
 
 	void ReleaseCachedTextures();
 
@@ -85,7 +90,14 @@ private:
 		std::vector<BuildingTextureSlice> slices;
 		std::vector<std::unique_ptr<int>> sliceKeys;
 	};
-	std::unordered_map<BGRStruct, BuildingSliceCacheEntry> m_buildingSliceCache;
+	// Only building clips need this table. Keep the last hit with the table
+	// so moving an image or releasing all its textures cannot leave a stale hit.
+	struct BuildingSliceCache {
+		using Entries = std::unordered_map<RemapColor, BuildingSliceCacheEntry>;
+		Entries entries;
+		const Entries::value_type* last = nullptr;
+	};
+	std::unique_ptr<BuildingSliceCache> m_buildingSliceCache;
 
 private:
 	std::unique_ptr<unsigned char[]> m_opacityExtractBuffer;
@@ -111,6 +123,7 @@ struct TiltType
 {
 	float angle;
 	float direction;
+	int slopeIndex;
 };
 
 class NOVTABLE CLoadingExt : public CLoading
@@ -288,9 +301,10 @@ private:
 	void UnionSHP_Add(unsigned char* pBuffer, int Width, int Height, int DeltaX = 0, int DeltaY = 0,
 		bool UseTemp = false, bool bShadow = false, int ZAdjust = 0, int YSort = 0, bool MainBody = false,
 		unsigned char Opacity = 255, bool Remapable = true);
+	friend class BuildingAnimation::Loader;
 	void UnionSHP_GetAndClear(unsigned char*& pOutBuffer, int* OutWidth, int* OutHeight,
 		bool UseTemp = false, bool bShadow = false, bool bSort = false, unsigned char** pOutAlphaBuffer = nullptr,
-		Palette* pPal = nullptr);
+		Palette* pPal = nullptr, BuildingAnimation::Loader* animation = nullptr);
 	void VXL_Add(unsigned char* pCache, int X, int Y, int Width, int Height, bool shadow = false);
 	void VXL_GetAndClear(unsigned char*& pBuffer, int* OutWidth, int* OutHeight, bool shadow = false);
 	
@@ -396,14 +410,7 @@ public:
 	// [ExtraDirectories] Custom resource directories, read in registration order.
 	// Priority: lower than Resources\HighPriority\, higher than CFinalSunApp::FilePath()
 	static const std::vector<FString>& GetExtraDirectories();
-	// Returns the full path of the first matching file among the custom directories,
-	// or false when not found. outPath (optional) receives the resolved full path.
-	static bool FindInExtraDirectories(const char* filename, FString* outPath = nullptr);
-
 	static FHashSet NotFoundFiles;
-	static std::unordered_map<std::string, std::vector<unsigned char>> g_cache[2];
-	static std::unordered_map<std::string, uint64_t> g_cacheTime[2];
-	static uint64_t g_lastCleanup;
 	static std::vector<FString> s_extraDirectories;
 	static bool s_extraDirectoriesLoaded;
 };
@@ -532,6 +539,8 @@ public:
 	int LoadMixFile(const std::string& path, int specificParent);
 	int QueryFileIndex(const std::string& fileName, int mixIdx = -1);
 	std::unique_ptr<uint8_t[]> LoadFile(const std::string& fileName, size_t* outSize, int mixIdx = -1);
+	// The caller owns the supplied allocation even if a short read fails.
+	bool LoadFileInto(const std::string& fileName, const std::function<uint8_t*(size_t)>& allocate, int mixIdx = -1);
 	bool ExtractFile(const std::string& fileName, const std::string& outPath, int mixIdx = -1);
 	void Clear();
 

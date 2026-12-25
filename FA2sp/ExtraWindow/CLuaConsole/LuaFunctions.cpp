@@ -12,6 +12,8 @@
 #include <CIsoView.h>
 #include "../../Ext/CFinalSunDlg/Body.h"
 #include "../../Ext/CMapData/Body.h"
+#include "../../Ext/CLoading/Body.h"
+#include "../../Ext/CLoading/BuildingAnimation.h"
 #include "../../Ext/CIsoView/Body.h"
 #include "../../Ext/CTileSetBrowserView/Body.h"
 #include "../../Ext/CFinalSunApp/Body.h"
@@ -23,6 +25,7 @@
 #include <shobjidl.h> 
 #include <string>
 #include <fstream>
+#include <filesystem>
 #include <sstream>
 #include "../../Miscs/MultiSelection.h"
 #include <unordered_set>
@@ -33,12 +36,12 @@
 #include "../../Ext/CIsoView/DirectXCore.h"
 #include "../../Miscs/StringtableLoader.h"
 #include "../../Miscs/SaveMap.h"
+#include "../../Miscs/DialogStyle.h"
 
 namespace LuaFunctions
 {
 	static long long time = 0;
 	static FMap<CINI*> LoadedINIs;
-	static std::unordered_set<std::string> UsedINIIndices;
 
 	// Convert ANSI string to UTF-8 for Scintilla output
 	static std::string AnsiToUtf8(const std::string& ansi)
@@ -225,22 +228,6 @@ namespace LuaFunctions
 				DispatchMessage(&msg);
 			}
 		}
-	}
-
-	bool TriggerLua_IsUsed(const std::string& id)
-	{
-		return UsedINIIndices.find(id) != UsedINIIndices.end();
-	}
-
-	void TriggerLua_RegisterUsedIndex(const std::string& id)
-	{
-		if (!id.empty())
-			UsedINIIndices.insert(id);
-	}
-
-	void TriggerLua_UnregisterUsedIndex(const std::string& id)
-	{
-		UsedINIIndices.erase(id);
 	}
 
 	void TriggerLua_Report(const std::string& msg)
@@ -1186,8 +1173,48 @@ namespace LuaFunctions
 		return tokens;
 	}
 
+	// Lua still exposes editable value snapshots. Keep the source identity private
+	// so identical rows cannot delete each other, even after key or slot reuse.
+	struct TechnoSource
+	{
+		MapObjects::Handle Id;
+		std::optional<FString> Original;
+
+		void placed(MapObjects::Handle id)
+		{
+			if (!id) return;
+			Id = id;
+			CLuaConsole::needRedraw = true;
+		}
+
+		template<class T>
+		void remove(MapObjects::Kind kind, const T& snapshot) const
+		{
+			auto& pool = MapObjects::Objects(kind);
+			auto target = Id;
+			if (!target)
+			{
+				// Compatibility for a manually constructed, never placed Lua value.
+				const auto& stack = pool.AtCell(snapshot.X, snapshot.Y);
+				for (auto it = stack.rbegin(); it != stack.rend(); ++it)
+				{
+					const auto& obj = *pool.At(*it);
+					if (T::convert(obj) != snapshot) continue;
+					target = obj.Id;
+					break;
+				}
+			}
+			if (pool.Remove(target))
+			{
+				CLuaConsole::needRedraw = true;
+				CLuaConsole::updateMinimap = true;
+			}
+		}
+	};
+
 	class infantry
 	{
+		TechnoSource source;
 	public:
 		infantry(std::string house, std::string type, int y, int x)
 			: House(house), TypeID(type), X(x), Y(y) 
@@ -1234,7 +1261,7 @@ namespace LuaFunctions
 				AutoNORecruitType == another.AutoNORecruitType &&
 				AutoYESRecruitType == another.AutoYESRecruitType;
 		};
-		void place() const
+		void place()
 		{
 			if (!CMapData::Instance->IsCoordInMap(X, Y))
 				return;
@@ -1253,49 +1280,37 @@ namespace LuaFunctions
 			inf.IsAboveGround = this->IsAboveGround.c_str();
 			inf.AutoNORecruitType = this->AutoNORecruitType.c_str();
 			inf.AutoYESRecruitType = this->AutoYESRecruitType.c_str();
-			CMapData::Instance->SetInfantryData(&inf, nullptr, nullptr, 0, -1);
-			CLuaConsole::needRedraw = true;
+			source.placed(MapObjects::Place(inf, source.Original));
 		}
-		static infantry convert(CInfantryData& obj)
+		static infantry convert(const MapObjects::Object& obj)
 		{
 			infantry ret{ "","" ,0 ,0 };
-			ret.House = obj.House.GetString();
-			ret.TypeID = obj.TypeID.GetString();
-			ret.Health = obj.Health.GetString();
-			ret.Y = atoi(obj.Y);
-			ret.X = atoi(obj.X);
-			ret.SubCell = obj.SubCell.GetString();
-			ret.Status = obj.Status.GetString();
-			ret.Facing = obj.Facing.GetString();
-			ret.Tag = obj.Tag.GetString();
-			ret.VeterancyPercentage = obj.VeterancyPercentage.GetString();
-			ret.Group = obj.Group.GetString();
-			ret.IsAboveGround = obj.IsAboveGround.GetString();
-			ret.AutoNORecruitType = obj.AutoNORecruitType.GetString();
-			ret.AutoYESRecruitType = obj.AutoYESRecruitType.GetString();
+			ret.source = {obj.Id, obj.Original};
+			ret.House = obj.House;
+			ret.TypeID = obj.TypeID;
+			ret.Health = std::to_string(obj.Health);
+			ret.Y = obj.Y;
+			ret.X = obj.X;
+			ret.SubCell = std::to_string(obj.SubCell);
+			ret.Status = obj.Status;
+			ret.Facing = std::to_string(obj.Facing);
+			ret.Tag = obj.Tag;
+			ret.VeterancyPercentage = std::to_string(obj.VeterancyPercentage);
+			ret.Group = std::to_string(obj.Group);
+			ret.IsAboveGround = std::to_string(obj.IsAboveGround);
+			ret.AutoNORecruitType = std::to_string(obj.AutoNORecruitType);
+			ret.AutoYESRecruitType = std::to_string(obj.AutoYESRecruitType);
 			return ret;
 		}
 		void remove() const
 		{
-			for (int i = 0; i < CINIExt::CurrentDocument->GetKeyCount("Infantry"); ++i)
-			{
-				CInfantryData obj;
-				CMapData::Instance->GetInfantryData(i, obj);
-				if (*this == convert(obj))
-				{
-					//CINIExt::CurrentDocument->DeleteKey("Infantry", CINIExt::CurrentDocument->GetKeyAt("Infantry", i));
-					CMapData::Instance->DeleteInfantryData(i);
-					CLuaConsole::needRedraw = true;
-					CLuaConsole::updateInfantry = true;
-					CLuaConsole::updateMinimap = true;
-					break;
-				}
-			}
+			source.remove(MapObjects::Kind::Infantry, *this);
 		}
 	};
 	
 	class unit
 	{
+		TechnoSource source;
 	public:
 		unit(std::string house, std::string type, int y, int x)
 			: House(house), TypeID(type), X(x), Y(y) 
@@ -1343,7 +1358,7 @@ namespace LuaFunctions
 				AutoNORecruitType == another.AutoNORecruitType &&
 				AutoYESRecruitType == another.AutoYESRecruitType;
 		};
-		void place() const
+		void place()
 		{
 			if (!CMapData::Instance->IsCoordInMap(this->X, this->Y))
 				return;
@@ -1362,48 +1377,37 @@ namespace LuaFunctions
 			unit.IsAboveGround = this->IsAboveGround.c_str();
 			unit.AutoNORecruitType = this->AutoNORecruitType.c_str();
 			unit.AutoYESRecruitType = this->AutoYESRecruitType.c_str();
-			CMapData::Instance->SetUnitData(&unit, nullptr, nullptr, 0, "");
-			CLuaConsole::needRedraw = true;
+			source.placed(MapObjects::Place(unit, source.Original));
 		}
-		static unit convert(CUnitData& obj)
+		static unit convert(const MapObjects::Object& obj)
 		{
 			unit ret{ "","" ,0 ,0 };
-			ret.House = obj.House.GetString();
-			ret.TypeID = obj.TypeID.GetString();
-			ret.Health = obj.Health.GetString();
-			ret.Y = atoi(obj.Y);
-			ret.X = atoi(obj.X);
-			ret.FollowsIndex = obj.FollowsIndex.GetString();
-			ret.Status = obj.Status.GetString();
-			ret.Facing = obj.Facing.GetString();
-			ret.Tag = obj.Tag.GetString();
-			ret.VeterancyPercentage = obj.VeterancyPercentage.GetString();
-			ret.Group = obj.Group.GetString();
-			ret.IsAboveGround = obj.IsAboveGround.GetString();
-			ret.AutoNORecruitType = obj.AutoNORecruitType.GetString();
-			ret.AutoYESRecruitType = obj.AutoYESRecruitType.GetString();
+			ret.source = {obj.Id, obj.Original};
+			ret.House = obj.House;
+			ret.TypeID = obj.TypeID;
+			ret.Health = std::to_string(obj.Health);
+			ret.Y = obj.Y;
+			ret.X = obj.X;
+			ret.FollowsIndex = std::to_string(MapObjects::Objects(MapObjects::Kind::Unit).FollowIndex(obj));
+			ret.Status = obj.Status;
+			ret.Facing = std::to_string(obj.Facing);
+			ret.Tag = obj.Tag;
+			ret.VeterancyPercentage = std::to_string(obj.VeterancyPercentage);
+			ret.Group = std::to_string(obj.Group);
+			ret.IsAboveGround = std::to_string(obj.IsAboveGround);
+			ret.AutoNORecruitType = std::to_string(obj.AutoNORecruitType);
+			ret.AutoYESRecruitType = std::to_string(obj.AutoYESRecruitType);
 			return ret;
 		}
 		void remove() const
 		{
-			for (int i = 0; i < CINIExt::CurrentDocument->GetKeyCount("Units"); ++i)
-			{
-				CUnitData obj;
-				CMapData::Instance->GetUnitData(i, obj);
-				if (*this == convert(obj))
-				{
-					CINIExt::CurrentDocument->DeleteKey("Units", CINIExt::CurrentDocument->GetKeyAt("Units", i));
-					CLuaConsole::needRedraw = true;
-					CLuaConsole::updateUnit = true;
-					CLuaConsole::updateMinimap = true;
-					break;
-				}
-			}
+			source.remove(MapObjects::Kind::Unit, *this);
 		}
 	};
 	
 	class aircraft
 	{
+		TechnoSource source;
 	public:
 		aircraft(std::string house, std::string type, int y, int x)
 			: House(house), TypeID(type), X(x), Y(y) 
@@ -1445,7 +1449,7 @@ namespace LuaFunctions
 				AutoNORecruitType == another.AutoNORecruitType &&
 				AutoYESRecruitType == another.AutoYESRecruitType;
 		};
-		void place() const
+		void place()
 		{
 			if (!CMapData::Instance->IsCoordInMap(this->X, this->Y))
 				return;
@@ -1462,46 +1466,35 @@ namespace LuaFunctions
 			air.Group = this->Group.c_str();
 			air.AutoNORecruitType = this->AutoNORecruitType.c_str();
 			air.AutoYESRecruitType = this->AutoYESRecruitType.c_str();
-			CMapData::Instance->SetAircraftData(&air, nullptr, nullptr, 0, "");
-			CLuaConsole::needRedraw = true;
+			source.placed(MapObjects::Place(air, source.Original));
 		}
-		static aircraft convert(CAircraftData& obj)
+		static aircraft convert(const MapObjects::Object& obj)
 		{
 			aircraft ret{ "","" ,0 ,0 };
-			ret.House = obj.House.GetString();
-			ret.TypeID = obj.TypeID.GetString();
-			ret.Health = obj.Health.GetString();
-			ret.Y = atoi(obj.Y);
-			ret.X = atoi(obj.X);
-			ret.Status = obj.Status.GetString();
-			ret.Facing = obj.Facing.GetString();
-			ret.Tag = obj.Tag.GetString();
-			ret.VeterancyPercentage = obj.VeterancyPercentage.GetString();
-			ret.Group = obj.Group.GetString();
-			ret.AutoNORecruitType = obj.AutoNORecruitType.GetString();
-			ret.AutoYESRecruitType = obj.AutoYESRecruitType.GetString();
+			ret.source = {obj.Id, obj.Original};
+			ret.House = obj.House;
+			ret.TypeID = obj.TypeID;
+			ret.Health = std::to_string(obj.Health);
+			ret.Y = obj.Y;
+			ret.X = obj.X;
+			ret.Status = obj.Status;
+			ret.Facing = std::to_string(obj.Facing);
+			ret.Tag = obj.Tag;
+			ret.VeterancyPercentage = std::to_string(obj.VeterancyPercentage);
+			ret.Group = std::to_string(obj.Group);
+			ret.AutoNORecruitType = std::to_string(obj.AutoNORecruitType);
+			ret.AutoYESRecruitType = std::to_string(obj.AutoYESRecruitType);
 			return ret;
 		}
 		void remove() const
 		{
-			for (int i = 0; i < CINIExt::CurrentDocument->GetKeyCount("Aircraft"); ++i)
-			{
-				CAircraftData obj;
-				CMapData::Instance->GetAircraftData(i, obj);
-				if (*this == convert(obj))
-				{
-					CINIExt::CurrentDocument->DeleteKey("Aircraft", CINIExt::CurrentDocument->GetKeyAt("Aircraft", i));
-					CLuaConsole::needRedraw = true;
-					CLuaConsole::updateAircraft = true;
-					CLuaConsole::updateMinimap = true;
-					break;
-				}
-			}
+			source.remove(MapObjects::Kind::Aircraft, *this);
 		}
 	};
 	
 	class building
 	{
+		TechnoSource source;
 	public:
 		building(std::string house, std::string type, int y, int x)
 			: House(house), TypeID(type), X(x), Y(y) 
@@ -1556,25 +1549,32 @@ namespace LuaFunctions
 				Upgrade1 == another.Upgrade1 &&
 				Upgrade2 == another.Upgrade2 &&
 				Upgrade3 == another.Upgrade3 &&
-				AIRepairable == another.AIRepairable;
+				AIRepairable == another.AIRepairable && Nominal == another.Nominal;
 		};
-		void place() const
+		void place()
 		{
 			if (!CMapData::Instance->IsCoordInMap(this->X, this->Y))
 				return;
 
-			ppmfc::CString id = CINI::GetAvailableKey("Structures");
-
-			FString value;
-			value.Format("%s,%s,%s,%d,%d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s", 
-				this->House, this->TypeID, this->Health, this->Y, this->X,
-				this->Facing, this->Tag, this->AISellable, this->AIRebuildable,
-				this->PoweredOn, this->Upgrades, this->SpotLight, this->Upgrade1,
-				this->Upgrade2, this->Upgrade3, this->AIRepairable, this->Nominal);
-				
-			CINIExt::CurrentDocument->WriteString("Structures", id, value);
-			CLuaConsole::needRedraw = true;
-			CLuaConsole::updateBuilding = true;
+			MapObjects::Data data;
+			data.House = House;
+			data.TypeID = TypeID;
+			data.X = X;
+			data.Y = Y;
+			data.Health = atoi(Health.c_str());
+			data.Facing = atoi(Facing.c_str());
+			data.Tag = Tag;
+			data.AISellable = atoi(AISellable.c_str()) != 0;
+			data.AIRebuildable = atoi(AIRebuildable.c_str()) != 0;
+			data.PoweredOn = atoi(PoweredOn.c_str()) != 0;
+			data.Upgrades = atoi(Upgrades.c_str());
+			data.SpotLight = atoi(SpotLight.c_str());
+			data.Upgrade1 = Upgrade1;
+			data.Upgrade2 = Upgrade2;
+			data.Upgrade3 = Upgrade3;
+			data.AIRepairable = atoi(AIRepairable.c_str()) != 0;
+			data.Nominal = atoi(Nominal.c_str()) != 0;
+			source.placed(MapObjects::Objects(MapObjects::Kind::Building).Add(data, {}, -1, source.Original));
 		}
 		void place_node(bool deleteBuilding = false) const
 		{
@@ -1611,40 +1611,29 @@ namespace LuaFunctions
 		}
 		void remove() const
 		{
-			for (int i = 0; i < CINIExt::CurrentDocument->GetKeyCount("Structures"); ++i)
-			{
-				CBuildingData obj;
-				CMapDataExt::GetBuildingDataByIniID(i, obj);
-				if (*this == convert(obj))
-				{
-					CINIExt::CurrentDocument->DeleteKey("Structures", CINIExt::CurrentDocument->GetKeyAt("Structures", i));
-					CLuaConsole::needRedraw = true;
-					CLuaConsole::updateBuilding = true;
-					CLuaConsole::updateMinimap = true;
-					break;
-				}
-			}
+			source.remove(MapObjects::Kind::Building, *this);
 		}
-		static building convert(CBuildingData& obj)
+		static building convert(const MapObjects::Object& obj)
 		{
 			building ret{ "","" ,0 ,0 };
-			ret.House = obj.House.GetString();
-			ret.TypeID = obj.TypeID.GetString();
-			ret.Health = obj.Health.GetString();
-			ret.Y = atoi(obj.Y);
-			ret.X = atoi(obj.X);
-			ret.Facing = obj.Facing.GetString();
-			ret.Tag = obj.Tag.GetString();
-			ret.AISellable = obj.AISellable.GetString();
-			ret.AIRebuildable = obj.AIRebuildable.GetString();
-			ret.PoweredOn = obj.PoweredOn.GetString();
-			ret.Upgrades = obj.Upgrades.GetString();
-			ret.SpotLight = obj.SpotLight.GetString();
-			ret.Upgrade1 = obj.Upgrade1.GetString();
-			ret.Upgrade2 = obj.Upgrade2.GetString();
-			ret.Upgrade3 = obj.Upgrade3.GetString();
-			ret.AIRepairable = obj.AIRepairable.GetString();
-			ret.Nominal = obj.Nominal.GetString();
+			ret.source = {obj.Id, obj.Original};
+			ret.House = obj.House;
+			ret.TypeID = obj.TypeID;
+			ret.Health = std::to_string(obj.Health);
+			ret.Y = obj.Y;
+			ret.X = obj.X;
+			ret.Facing = std::to_string(obj.Facing);
+			ret.Tag = obj.Tag;
+			ret.AISellable = std::to_string(obj.AISellable);
+			ret.AIRebuildable = std::to_string(obj.AIRebuildable);
+			ret.PoweredOn = std::to_string(obj.PoweredOn);
+			ret.Upgrades = std::to_string(obj.Upgrades);
+			ret.SpotLight = std::to_string(obj.SpotLight);
+			ret.Upgrade1 = obj.Upgrade1;
+			ret.Upgrade2 = obj.Upgrade2;
+			ret.Upgrade3 = obj.Upgrade3;
+			ret.AIRepairable = std::to_string(obj.AIRepairable);
+			ret.Nominal = std::to_string(obj.Nominal);
 			return ret;
 		}
 		CBuildingData convert() const
@@ -1872,6 +1861,7 @@ namespace LuaFunctions
 		TimePoint savedTime;
 		std::string fileName;
 		FMap<FMap<FString>> INI;
+		INISectionSnapshot objectSections;
 		std::vector<unsigned short> Overlay;
 		std::vector<unsigned char> OverlayData;
 		std::vector<CellData> CellDatas;
@@ -1880,118 +1870,62 @@ namespace LuaFunctions
 
 	static std::string GetAvailableIndex(EIndexType type)
 	{
-		if (!ExtConfigs::UseSeparateIndexing)
-			type = EIndexType::Generic;
+        const auto kind = ExtConfigs::UseSeparateIndexing ? static_cast<Logic::Kind>(type) : Logic::Kind::Count;
+        return Logic::Current().AvailableID(kind, ExtConfigs::UseSequentialIndexing);
+    }
 
-		auto v = VEHGuard(false);
-		auto& ini = CINIExt::CurrentDocument;
-		const int initNumber = 1000000;
+    // Lua values stay detached until apply(). The originating handle prevents
+    // a retained value from writing to a replacement with an identical ID.
+    struct Binding
+    {
+        Logic::Handle Bound;
+        uint64_t Document = 0;
+        mutable Logic::Store::Reservation Reservation;
 
-		const char* suffix = "";
-		switch (type) {
-		case EIndexType::Trigger:   suffix = "TR"; break;
-		case EIndexType::Tag:       suffix = "TG"; break;
-		case EIndexType::Script:    suffix = "SC"; break;
-		case EIndexType::Team:      suffix = "TM"; break;
-		case EIndexType::TaskForce: suffix = "TF"; break;
-		case EIndexType::AITrigger: suffix = "AT"; break;
-		default: break;
-		}
+        void reserve(const std::string& id)
+        {
+            auto& store = Logic::Current();
+            Document = store.Document();
+            Reservation = store.ReserveID(id);
+        }
+        void bindTo(Logic::Handle handle)
+        {
+            Bound = handle;
+            Document = Logic::Current().Document();
+            Reservation.reset();
+        }
+        bool valid() const
+        {
+            auto& store = Logic::Current();
+            if (Document == store.Document() && (!Bound || store.Resolve(Bound))) return true;
+            write_lua_console("This map object was deleted or belongs to a different document.");
+            return false;
+        }
+    };
 
-		struct SectionInfo { const char* name; bool idIsKey; };
-		const std::vector<SectionInfo> allSections = {
-			{"ScriptTypes", false}, {"TaskForces", false}, {"TeamTypes", false},
-			{"Triggers", true},     {"Events", true},     {"Tags", true},
-			{"Actions", true},      {"AITriggerTypes", true}
-		};
+    template<class T> static T draft(const std::string& id)
+    {
+        if (auto current = Logic::Get<T>(id)) return *current;
+        T value;
+        value.ID = id;
+        return value;
+    }
 
-		std::unordered_set<std::string> usedIDs;
-		int maxID = 0;
+    static std::vector<std::string> logic_ids(Logic::Kind kind)
+    {
+        std::vector<std::string> result;
+        for (const auto& p : Logic::Current().ListedRows(kind)) result.push_back(p->ID);
+        return result;
+    }
 
-		auto extractNumber = [suffix](const std::string& id) -> int {
-			if (suffix && *suffix) {
-				size_t dash = id.find('-');
-				if (dash != std::string::npos) {
-					if (id.substr(dash + 1) != suffix)
-						return -1;
-					try { return std::stoi(id.substr(0, dash)); }
-					catch (...) { return -1; }
-				}
-			}
-			else {
-				if (id.find('-') == std::string::npos) {
-					try { return std::stoi(id); }
-					catch (...) { return -1; }
-				}
-			}
-			return -1;
-		};
-
-		for (const auto& sec : allSections) {
-			if (auto pSection = ini->GetSection(sec.name)) {
-				for (const auto& [k, v] : pSection->GetEntities()) {
-					std::string id = sec.idIsKey ? k.GetString() : v.GetString();
-					usedIDs.insert(id);
-					int val = extractNumber(id);
-					if (val >= 0) maxID = std::max(maxID, val);
-				}
-			}
-			for (const auto& [section, _] : ini->Dict) {
-				usedIDs.insert(section.GetString());
-			}
-		}
-
-		if (ExtConfigs::UseSequentialIndexing) {
-			for (auto& id : UsedINIIndices)
-			{
-				int val = extractNumber(id);
-				if (val >= 0) maxID = std::max(maxID, val);
-			}
-
-			int nextID = (maxID >= initNumber) ? maxID + 1 : initNumber;
-			char idBuffer[9];
-			while (true) {
-				std::sprintf(idBuffer, "%08d", nextID);
-				std::string fullID = idBuffer;
-				if (suffix && *suffix) {
-					fullID += "-";
-					fullID += suffix;
-				}
-				if (usedIDs.find(fullID) == usedIDs.end()) {
-					return fullID.c_str();
-				}
-				++nextID;
-			}
-		}
-
-		int candidate = initNumber;
-		char idBuffer[9];
-		while (true) {
-			std::sprintf(idBuffer, "%08d", candidate);
-			std::string fullID = idBuffer;
-			if (suffix && *suffix) {
-				fullID += "-";
-				fullID += suffix;
-			}
-			if (usedIDs.find(fullID) == usedIDs.end() 
-				&& UsedINIIndices.find(fullID) == UsedINIIndices.end()
-				&& !ini->SectionExists(fullID.c_str())) {
-				return fullID.c_str();
-			}
-			++candidate;
-		}
-
-		return "";
-	}
-
-	struct tag
-	{
+    struct tag : Binding
+    {
 		std::string ID;
 		std::string Name;
 		std::string RepeatType;
 	};
 
-	class trigger
+	class trigger : public Binding
 	{
 	public:
 		std::string ID;
@@ -2006,6 +1940,7 @@ namespace LuaFunctions
 		bool HardEnabled;
 		std::vector<std::string> Events;
 		std::vector<std::string> Actions;
+        std::vector<uint64_t> EventIDs, ActionIDs;
 
 		trigger()
 		{
@@ -2019,7 +1954,7 @@ namespace LuaFunctions
 			EasyEnabled = true;
 			MediumEnabled = true;
 			HardEnabled = true;
-			UsedINIIndices.insert(ID);
+            reserve(ID);
 		}
 		trigger(std::string id)
 			: ID(id)
@@ -2032,10 +1967,7 @@ namespace LuaFunctions
 			EasyEnabled = true;
 			MediumEnabled = true;
 			HardEnabled = true;
-			UsedINIIndices.insert(id);
-		}
-		~trigger() {
-			release_id();
+            reserve(ID);
 		}
 		void add_tag(std::string id, std::string name, int repeat)
 		{
@@ -2047,7 +1979,7 @@ namespace LuaFunctions
 			tag.ID = id;
 			tag.Name = name;
 			tag.RepeatType = repeat == 2 ? "2" : repeat == 1 ? "1" : "0";
-			UsedINIIndices.insert(id);
+            tag.reserve(id);
 		}
 		void add_event(std::string value, int index = 0)
 		{
@@ -2063,10 +1995,12 @@ namespace LuaFunctions
 			if (index == 0)
 			{
 				Events.push_back(value);
+                EventIDs.push_back(0);
 			}
 			else if (index >= 1 && index <= size + 1)
 			{
 				Events.insert(Events.begin() + (index - 1), value);
+                EventIDs.insert(EventIDs.begin() + index - 1, 0);
 			}
 			else
 			{
@@ -2075,6 +2009,7 @@ namespace LuaFunctions
 					" (valid: 1-" + std::to_string(size + 1) + ", or 0 for append)"
 				);
 				Events.push_back(value);
+                EventIDs.push_back(0);
 			}
 		}	
 		void add_action(std::string value, int index = 0)
@@ -2091,10 +2026,12 @@ namespace LuaFunctions
 			if (index == 0)
 			{
 				Actions.push_back(value);
+                ActionIDs.push_back(0);
 			}
 			else if (index >= 1 && index <= size + 1)
 			{
 				Actions.insert(Actions.begin() + (index - 1), value);
+                ActionIDs.insert(ActionIDs.begin() + index - 1, 0);
 			}
 			else
 			{
@@ -2103,6 +2040,7 @@ namespace LuaFunctions
 					" (valid: 1-" + std::to_string(size + 1) + ", or 0 for append)"
 				);
 				Actions.push_back(value);
+                ActionIDs.push_back(0);
 			}
 		}
 		void replace_event(std::string value, int index)
@@ -2157,8 +2095,7 @@ namespace LuaFunctions
 			if (0 <= index && index < Tags.size())
 			{
 				if (removeIni)
-					CINIExt::CurrentDocument->DeleteKey("Tags", Tags[index].ID.c_str());
-				UsedINIIndices.erase(Tags[index].ID);
+					if (Tags[index].valid()) Logic::Current().Remove(Logic::Kind::Tag, Tags[index].ID);
 				Tags.erase(Tags.begin() + index);
 			}
 		}		
@@ -2167,8 +2104,7 @@ namespace LuaFunctions
 			for (int i = 0; i < Tags.size(); ++i)
 			{
 				if (removeIni)
-					CINIExt::CurrentDocument->DeleteKey("Tags", Tags[i].ID.c_str());
-				UsedINIIndices.erase(Tags[i].ID);
+					if (Tags[i].valid()) Logic::Current().Remove(Logic::Kind::Tag, Tags[i].ID);
 			}
 			Tags.clear();
 		}
@@ -2176,19 +2112,28 @@ namespace LuaFunctions
 		{
 			index--;
 			if (0 <= index && index < Events.size())
-				Events.erase(Events.begin() + index);
+            {
+                Events.erase(Events.begin() + index);
+                if (index < EventIDs.size()) EventIDs.erase(EventIDs.begin() + index);
+            }
 		}
 		void delete_action(int index)
 		{
 			index--;
 			if (0 <= index && index < Actions.size())
-				Actions.erase(Actions.begin() + index);
+            {
+                Actions.erase(Actions.begin() + index);
+                if (index < ActionIDs.size()) ActionIDs.erase(ActionIDs.begin() + index);
+            }
 		}
 		void change_id(std::string id)
 		{
-			UsedINIIndices.erase(ID);
-			UsedINIIndices.insert(id);
-			ID = id;
+            if (id != ID)
+            {
+                Bound = {};
+                ID = std::move(id);
+                reserve(ID);
+            }
 		}
 		std::string get_event_type(int eventIdx, int paramIdx)
 		{
@@ -2483,130 +2428,124 @@ namespace LuaFunctions
 			}
 		}
 
-		void apply()
-		{
-			FString trigger;
-			trigger.Format("%s,%s,%s,%s,%s,%s,%s,%s", House.c_str(), AttachedTrigger.c_str(), Name.c_str(),
-				Disabled ? "1" : "0", EasyEnabled ? "1" : "0", MediumEnabled ? "1" : "0", HardEnabled ? "1" : "0", Obsolete.c_str());
-			CINIExt::CurrentDocument->WriteString("Triggers", ID.c_str(), trigger);
+        void apply()
+        {
+            if (!valid()) return;
+            Logic::Batch batch;
+            auto t = draft<Trigger>(ID);
+            t.Name = Name;
+            t.House = House;
+            t.AttachedTrigger = AttachedTrigger;
+            t.Obsolete = Obsolete;
+            t.Disabled = Disabled;
+            t.EasyEnabled = EasyEnabled;
+            t.MediumEnabled = MediumEnabled;
+            t.HardEnabled = HardEnabled;
+            t.Events.clear();
+            t.Actions.clear();
+            for (size_t i = 0; i < Events.size(); ++i)
+            {
+                auto fields = FString::SplitString(Events[i], 3);
+                auto& e = t.Events.emplace_back();
+                e.EventNum = fields[0];
+                e.P3Enabled = fields[1] == "2";
+                for (int p = 0; p < 3; ++p) e.Params[p] = fields[p + 1];
+                if (i < EventIDs.size()) e.Serial = EventIDs[i];
+            }
+            for (size_t i = 0; i < Actions.size(); ++i)
+            {
+                auto fields = FString::SplitString(Actions[i], 7);
+                auto& a = t.Actions.emplace_back();
+                a.ActionNum = fields[0];
+                for (int p = 0; p < 7; ++p) a.Params[p] = fields[p + 1];
+                a.Param7isWP = Trigger::IsParam7Waypoint(a.Params[0]);
+                if (i < ActionIDs.size()) a.Serial = ActionIDs[i];
+            }
+            if (ID.size() + 1 + Logic::EncodeActions(t).size() >= 512)
+                write_lua_console(std::format("Warn: length of action {} exceeds 512.", ID));
+            batch.Data.Put(t);
+            if (auto saved = batch.Data.Get<Trigger>(ID))
+            {
+                bindTo(saved->Id);
+                EventIDs.clear();
+                ActionIDs.clear();
+                for (const auto& e : saved->Events) EventIDs.push_back(e.Serial);
+                for (const auto& a : saved->Actions) ActionIDs.push_back(a.Serial);
+            }
+            for (auto& entry : Tags)
+            {
+                if (!entry.valid()) continue;
+                auto tag = draft<Logic::Tag>(entry.ID);
+                tag.Name = entry.Name;
+                tag.Repeat = atoi(entry.RepeatType.c_str());
+                tag.TriggerID = ID;
+                batch.Data.Put(tag);
+                if (auto saved = batch.Data.Get<Logic::Tag>(entry.ID)) entry.bindTo(saved->Id);
+            }
+        }
 
-			for (const auto& tag : Tags)
-			{
-				FString tagStr;
-				tagStr.Format("%s,%s,%s", tag.RepeatType.c_str(), tag.Name.c_str(), ID.c_str());
-				CINIExt::CurrentDocument->WriteString("Tags", tag.ID.c_str(), tagStr);
-			}
+        void delete_trigger_self(bool keepTag)
+        {
+            if (!valid()) return;
+            Logic::Batch batch;
+            batch.Data.Remove(Logic::Kind::Trigger, ID);
+            if (!keepTag)
+                for (const auto& entry : Tags)
+                    if (entry.valid()) batch.Data.Remove(Logic::Kind::Tag, entry.ID);
+        }
 
-			FString events;
-			events.Format("%d", Events.size());
-			for (const auto& e : Events)
-			{
-				events += ",";
-				events += e.c_str();
-			}
-			CINIExt::CurrentDocument->WriteString("Events", ID.c_str(), events);
+        static void delete_trigger(std::string ID, bool keepTag)
+        {
+            Logic::Batch batch;
+            if (!keepTag)
+            {
+                auto references = batch.Data.References(Logic::Kind::Trigger, ID);
+                for (const auto& link : references)
+                    if (link.Where == Logic::Field::TagTrigger) batch.Data.Remove(link.From);
+            }
+            batch.Data.Remove(Logic::Kind::Trigger, ID);
+        }
 
-			FString actions;
-			actions.Format("%d", Actions.size());
-			for (const auto& a : Actions)
-			{
-				actions += ",";
-				actions += a.c_str();
-			}
-			FString validate;
-			validate.Format("%s=%s", ID.c_str(), actions);
-			if (validate.GetLength() >= 512)
-				write_lua_console(std::format("Warn: length of action {} exceeds 512.", ID));
+        static void delete_tag_static(std::string ID, bool keepTrigger)
+        {
+            Logic::Batch batch;
+            if (!keepTrigger)
+                if (auto tag = batch.Data.Get<Logic::Tag>(ID)) batch.Data.Remove(Logic::Kind::Trigger, tag->TriggerID);
+            batch.Data.Remove(Logic::Kind::Tag, ID);
+        }
 
-			CINIExt::CurrentDocument->WriteString("Actions", ID.c_str(), actions);
-			CMapDataExt::AddTrigger(ID.c_str());
-			UsedINIIndices.insert(ID);
-			CLuaConsole::updateTrigger = true;
-		}
-		void delete_trigger_self(bool keepTag)
-		{
-			CINIExt::CurrentDocument->DeleteKey("Triggers", ID.c_str());
-			CINIExt::CurrentDocument->DeleteKey("Events", ID.c_str());
-			CINIExt::CurrentDocument->DeleteKey("Actions", ID.c_str());
-			if (!keepTag)
-			{
-				for (const auto& tag : Tags)
-				{
-					CINIExt::CurrentDocument->DeleteKey("Tags", tag.ID.c_str());
-				}
-			}
-
-			CMapDataExt::DeleteTrigger(ID.c_str());
-			UsedINIIndices.erase(ID);
-			CLuaConsole::updateTrigger = true;
-		}
-		static void delete_trigger(std::string ID, bool keepTag)
-		{
-			CINIExt::CurrentDocument->DeleteKey("Triggers", ID.c_str());
-			CINIExt::CurrentDocument->DeleteKey("Events", ID.c_str());
-			CINIExt::CurrentDocument->DeleteKey("Actions", ID.c_str());
-			if (!keepTag)
-			{
-				std::vector<FString> keys;
-				if (auto pSection = CINIExt::CurrentDocument->GetSection("Tags"))
-				{
-					for (const auto& [key, value] : pSection->GetEntities())
-					{
-						auto&& atoms = STDHelpers::SplitString(value, 2);
-						if (atoms[2] == ID.c_str())
-							keys.push_back(key);
-					}
-				}
-				for (auto& key : keys)
-					CINIExt::CurrentDocument->DeleteKey("Tags", key);
-			}
-			CMapDataExt::DeleteTrigger(ID.c_str());
-			UsedINIIndices.erase(ID);
-			CLuaConsole::updateTrigger = true;
-		}
-		static void delete_tag_static(std::string ID, bool keepTrigger)
-		{
-			if (!keepTrigger)
-			{
-				auto&& atoms = STDHelpers::SplitString(CINIExt::CurrentDocument->GetString("Tags", ID.c_str()), 2);
-				CINIExt::CurrentDocument->DeleteKey("Triggers", atoms[2]);
-				CINIExt::CurrentDocument->DeleteKey("Events", atoms[2]);
-				CINIExt::CurrentDocument->DeleteKey("Actions", atoms[2]);
-				CMapDataExt::DeleteTrigger(atoms[2]);
-			}
-			CINIExt::CurrentDocument->DeleteKey("Tags", ID.c_str());
-			CLuaConsole::updateTrigger = true;
-		}
 		static sol::object get_trigger(std::string ID)
 		{
-			if (auto t = CMapDataExt::GetTrigger(ID.c_str()))
+			if (auto t = Logic::Get<Trigger>(ID))
 			{
 				trigger ret{ t->ID };
 				ret.Name = t->Name;
 				ret.House = t->House;
 				ret.AttachedTrigger = t->AttachedTrigger;
-				ret.Obsolete = "0";
+				ret.Obsolete = t->Obsolete;
+                ret.bindTo(t->Id);
 				ret.Disabled = t->Disabled;
 				ret.EasyEnabled = t->EasyEnabled;
 				ret.MediumEnabled = t->MediumEnabled;
 				ret.HardEnabled = t->HardEnabled;
-				if (auto pSection = CINIExt::CurrentDocument->GetSection("Tags"))
-				{
-					for (const auto& [key, value] : pSection->GetEntities())
-					{
-						auto&& atoms = STDHelpers::SplitString(value, 2);
-						if (atoms[2] == ID.c_str())
-						{
-							auto& tag = ret.Tags.emplace_back();
-							tag.ID = key.GetString();
-							tag.Name = atoms[1].GetString();
-							tag.RepeatType = atoms[0].GetString();
-						}
-					}
-				}
+                for (const auto& link : Logic::Current().References(Logic::Kind::Trigger, ID))
+                {
+                    if (link.Where != Logic::Field::TagTrigger) continue;
+                    auto p = std::static_pointer_cast<Logic::Tag>(Logic::Current().Resolve(link.From));
+                    if (!p) continue;
+                    auto& tag = ret.Tags.emplace_back();
+                    tag.bindTo(p->Id);
+                    tag.ID = p->ID;
+                    tag.Name = p->Name;
+                    tag.RepeatType = std::to_string(p->Repeat);
+                }
+                std::sort(ret.Tags.begin(), ret.Tags.end(), [](auto& a, auto& b) {
+                    return a.ID.size() != b.ID.size() ? a.ID.size() < b.ID.size() : a.ID < b.ID;
+                });
 				for (const auto& eve : t->Events)
 				{
-					auto& str = ret.Events.emplace_back();
+					ret.EventIDs.push_back(eve.Serial);
+                    auto& str = ret.Events.emplace_back();
 					str += eve.EventNum;
 					int loopCount = eve.P3Enabled ? 3 : 2;
 					for (int i = 0; i < loopCount; ++i)
@@ -2617,7 +2556,8 @@ namespace LuaFunctions
 				}
 				for (const auto& act : t->Actions)
 				{
-					auto& str = ret.Actions.emplace_back();
+					ret.ActionIDs.push_back(act.Serial);
+                    auto& str = ret.Actions.emplace_back();
 					str += act.ActionNum;
 					for (int i = 0; i < 7; ++i)
 					{
@@ -2634,21 +2574,8 @@ namespace LuaFunctions
 			return sol::make_object(CLuaConsole::Lua, sol::nil);
 		}
 
-		static std::vector<std::string> get_triggers()
-		{
-			std::vector<std::string> ret;
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("Triggers"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					ret.push_back(key.GetString());
-				}
-			}
-			return ret;
-		}
-		void release_id() const {
-			UsedINIIndices.erase(ID);
-		}
+        static std::vector<std::string> get_triggers() { return logic_ids(Logic::Kind::Trigger); }
+        void release_id() const { Reservation.reset(); }
 
 		static float int_to_float(int value)
 		{
@@ -2666,7 +2593,7 @@ namespace LuaFunctions
 		}
 	};
 
-	class team
+	class team : public Binding
 	{
 	public:
 		std::string ID;
@@ -2709,214 +2636,142 @@ namespace LuaFunctions
 		{
 			CLuaConsole::Lua.collect_garbage();
 			ID = GetAvailableIndex(EIndexType::Team);
-			UsedINIIndices.insert(ID);
+            reserve(ID);
 		}
 		team(std::string id)
 		{
 			ID = id;
-			UsedINIIndices.insert(ID);
-		}
-		~team() {
-			release_id();
+            reserve(ID);
 		}
 		void change_id(std::string id)
 		{
-			UsedINIIndices.erase(ID);
-			UsedINIIndices.insert(id);
-			ID = id;
+            if (id != ID)
+            {
+                Bound = {};
+                ID = std::move(id);
+                reserve(ID);
+            }
 		}
-		void release_id() const {
-			UsedINIIndices.erase(ID);
-		}
-		static sol::object get_team(std::string id)
-		{
-			bool found = false;
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("TeamTypes"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					if (value == id.c_str() && CINIExt::CurrentDocument->SectionExists(value))
-					{
-						found = true;
-						break;
-					}
-				}
-			}
-			if (found)
-			{
-				team ret;
-				ret.ID = id;
-				ret.Name = CINIExt::CurrentDocument->GetString(id.c_str(), "Name", "New Teamtype").GetString();
-				ret.House = CINIExt::CurrentDocument->GetString(id.c_str(), "House").GetString();
-				ret.Taskforce = CINIExt::CurrentDocument->GetString(id.c_str(), "TaskForce").GetString();
-				ret.Script = CINIExt::CurrentDocument->GetString(id.c_str(), "Script").GetString();
-				ret.Tag = CINIExt::CurrentDocument->GetString(id.c_str(), "Tag").GetString();
-				ret.VeteranLevel = CINIExt::CurrentDocument->GetString(id.c_str(), "VeteranLevel").GetString();
-				ret.Priority = CINIExt::CurrentDocument->GetString(id.c_str(), "Priority").GetString();
-				ret.Max = CINIExt::CurrentDocument->GetString(id.c_str(), "Max").GetString();
-				ret.Techlevel = CINIExt::CurrentDocument->GetString(id.c_str(), "TechLevel").GetString();
-				if (CINIExt::CurrentDocument->KeyExists(id.c_str(), "TransportWaypoint"))
-					ret.TransportWaypoint = STDHelpers::StringToWaypointStr(CINIExt::CurrentDocument->GetString(id.c_str(), "TransportWaypoint")).GetString();
-				ret.Group = CINIExt::CurrentDocument->GetString(id.c_str(), "Group").GetString();
-				ret.Waypoint = STDHelpers::StringToWaypointStr(CINIExt::CurrentDocument->GetString(id.c_str(), "Waypoint")).GetString();
-				ret.MindControlDecision = CINIExt::CurrentDocument->GetString(id.c_str(), "MindControlDecision").GetString();
-				ret.Full = CINIExt::CurrentDocument->GetBool(id.c_str(), "Full");
-				ret.Whiner = CINIExt::CurrentDocument->GetBool(id.c_str(), "Whiner");
-				ret.Droppod = CINIExt::CurrentDocument->GetBool(id.c_str(), "Droppod");
-				ret.Suicide = CINIExt::CurrentDocument->GetBool(id.c_str(), "Suicide");
-				ret.Loadable = CINIExt::CurrentDocument->GetBool(id.c_str(), "Loadable");
-				ret.Prebuild = CINIExt::CurrentDocument->GetBool(id.c_str(), "Prebuild");
-				ret.Annoyance = CINIExt::CurrentDocument->GetBool(id.c_str(), "Annoyance");
-				ret.IonImmune = CINIExt::CurrentDocument->GetBool(id.c_str(), "IonImmune");
-				ret.Recruiter = CINIExt::CurrentDocument->GetBool(id.c_str(), "Recruiter");
-				ret.Reinforce = CINIExt::CurrentDocument->GetBool(id.c_str(), "Reinforce");
-				ret.Aggressive = CINIExt::CurrentDocument->GetBool(id.c_str(), "Aggressive");
-				ret.Autocreate = CINIExt::CurrentDocument->GetBool(id.c_str(), "Autocreate");
-				ret.GuardSlower = CINIExt::CurrentDocument->GetBool(id.c_str(), "GuardSlower");
-				ret.OnTransOnly = CINIExt::CurrentDocument->GetBool(id.c_str(), "OnTransOnly");
-				ret.AvoidThreats = CINIExt::CurrentDocument->GetBool(id.c_str(), "AvoidThreats");
-				ret.LooseRecruit = CINIExt::CurrentDocument->GetBool(id.c_str(), "LooseRecruit");
-				ret.IsBaseDefense = CINIExt::CurrentDocument->GetBool(id.c_str(), "IsBaseDefense");
-				ret.UseTransportOrigin = CINIExt::CurrentDocument->GetBool(id.c_str(), "UseTransportOrigin");
-				ret.OnlyTargetHouseEnemy = CINIExt::CurrentDocument->GetBool(id.c_str(), "OnlyTargetHouseEnemy");
-				ret.TransportsReturnOnUnload = CINIExt::CurrentDocument->GetBool(id.c_str(), "TransportsReturnOnUnload");
-				ret.AreTeamMembersRecruitable = CINIExt::CurrentDocument->GetBool(id.c_str(), "AreTeamMembersRecruitable");
+        void release_id() const { Reservation.reset(); }
+        static sol::object get_team(std::string id)
+        {
+            const auto p = Logic::Get<Logic::Team>(id);
+            if (!p || (p->Original && p->Original->Missing))
+            {
+                write_lua_console("Cannot find team " + id);
+                return sol::make_object(CLuaConsole::Lua, sol::nil);
+            }
+            team ret(id);
+            ret.bindTo(p->Id);
+            ret.Name = p->Name;
+            ret.House = p->House;
+            ret.Script = p->Script;
+            ret.Tag = p->Tag;
+            ret.Full = p->Full;
+            ret.Whiner = p->Whiner;
+            ret.Droppod = p->Droppod;
+            ret.Suicide = p->Suicide;
+            ret.Loadable = p->Loadable;
+            ret.Prebuild = p->Prebuild;
+            ret.Annoyance = p->Annoyance;
+            ret.IonImmune = p->IonImmune;
+            ret.Recruiter = p->Recruiter;
+            ret.Reinforce = p->Reinforce;
+            ret.Aggressive = p->Aggressive;
+            ret.Autocreate = p->Autocreate;
+            ret.GuardSlower = p->GuardSlower;
+            ret.OnTransOnly = p->OnTransOnly;
+            ret.AvoidThreats = p->AvoidThreats;
+            ret.LooseRecruit = p->LooseRecruit;
+            ret.IsBaseDefense = p->IsBaseDefense;
+            ret.OnlyTargetHouseEnemy = p->OnlyTargetHouseEnemy;
+            ret.TransportsReturnOnUnload = p->TransportsReturnOnUnload;
+            ret.AreTeamMembersRecruitable = p->AreTeamMembersRecruitable;
+            ret.UseTransportOrigin = p->UseTransportOrigin;
+            ret.Taskforce = p->TaskForce;
+            ret.Waypoint = STDHelpers::StringToWaypointStr(p->Waypoint).c_str();
+            if (!p->TransportWaypoint.empty())
+                ret.TransportWaypoint = STDHelpers::StringToWaypointStr(p->TransportWaypoint).c_str();
+            ret.VeteranLevel = std::to_string(p->VeteranLevel);
+            ret.Priority = std::to_string(p->Priority);
+            ret.Max = std::to_string(p->Max);
+            ret.Techlevel = std::to_string(p->TechLevel);
+            ret.Group = std::to_string(p->Group);
+            ret.MindControlDecision = std::to_string(p->MindControlDecision);
+            return sol::make_object(CLuaConsole::Lua, ret);
+        }
+        void apply()
+        {
+            if (!valid() || ID.empty()) return;
+            auto next = draft<Logic::Team>(ID);
+            next.Name = Name;
+            next.House = House;
+            next.Script = Script;
+            next.Tag = Tag;
+            next.Full = Full;
+            next.Whiner = Whiner;
+            next.Droppod = Droppod;
+            next.Suicide = Suicide;
+            next.Loadable = Loadable;
+            next.Prebuild = Prebuild;
+            next.Annoyance = Annoyance;
+            next.IonImmune = IonImmune;
+            next.Recruiter = Recruiter;
+            next.Reinforce = Reinforce;
+            next.Aggressive = Aggressive;
+            next.Autocreate = Autocreate;
+            next.GuardSlower = GuardSlower;
+            next.OnTransOnly = OnTransOnly;
+            next.AvoidThreats = AvoidThreats;
+            next.LooseRecruit = LooseRecruit;
+            next.IsBaseDefense = IsBaseDefense;
+            next.OnlyTargetHouseEnemy = OnlyTargetHouseEnemy;
+            next.TransportsReturnOnUnload = TransportsReturnOnUnload;
+            next.AreTeamMembersRecruitable = AreTeamMembersRecruitable;
+            next.TaskForce = Taskforce;
+            auto encode = [](const std::string& text) -> FString {
+                if (text.empty()) return {};
+                return STDHelpers::IsNumber(text.c_str()) ?
+                    FString(STDHelpers::WaypointToString(atoi(text.c_str()))) : FString(text);
+            };
+            // An untouched Lua view must not turn a missing waypoint into
+            // "None" or enable a stored but inactive transport origin.
+            if (!Bound || Waypoint != STDHelpers::StringToWaypointStr(next.Waypoint))
+                next.Waypoint = encode(Waypoint);
+            const FString oldTransport = next.TransportWaypoint.empty() ? FString{} :
+                STDHelpers::StringToWaypointStr(next.TransportWaypoint);
+            if (!Bound || TransportWaypoint != oldTransport)
+            {
+                next.TransportWaypoint = encode(TransportWaypoint);
+                if (UseTransportOrigin == next.UseTransportOrigin)
+                    UseTransportOrigin = !TransportWaypoint.empty() && TransportWaypoint != "None";
+            }
+            next.UseTransportOrigin = UseTransportOrigin;
+            next.VeteranLevel = atoi(VeteranLevel.c_str());
+            next.Priority = atoi(Priority.c_str());
+            next.Max = atoi(Max.c_str());
+            next.TechLevel = atoi(Techlevel.c_str());
+            next.Group = atoi(Group.c_str());
+            next.MindControlDecision = atoi(MindControlDecision.c_str());
+            Logic::Current().Put(next);
+            if (auto item = Logic::Get<Logic::Team>(ID))
+            {
+                bindTo(item->Id);
+            }
+        }
+        void delete_team_self() const
+        {
+            if (valid()) delete_team(ID);
+        }
+        static void delete_team(std::string id)
+        {
+            Logic::Current().Remove(Logic::Kind::Team, id);
+        }
+        static std::vector<std::string> get_teams() { return logic_ids(Logic::Kind::Team); }
 
-				return sol::make_object(CLuaConsole::Lua, ret);
-			}
-			else
-			{
-				write_lua_console("Cannot find team " + id);
-			}
-			return sol::make_object(CLuaConsole::Lua, sol::nil);
-		}
-		void apply()
-		{
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("TeamTypes"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					if (value == ID.c_str())
-					{
-						CINIExt::CurrentDocument->DeleteKey("TeamTypes", key);
-						break;
-					}
-				}
-			}
-			CINIExt::CurrentDocument->WriteString("TeamTypes", CINI::GetAvailableKey("TeamTypes"), ID.c_str());
-
-			CINIExt::CurrentDocument->WriteString(ID.c_str(), "Name", Name.c_str());
-			CINIExt::CurrentDocument->WriteString(ID.c_str(), "House", House.c_str());
-			if (Taskforce == "")
-				CINIExt::CurrentDocument->DeleteKey(ID.c_str(), "TaskForce");
-			else
-				CINIExt::CurrentDocument->WriteString(ID.c_str(), "TaskForce", Taskforce.c_str());
-			if (Script == "")
-				CINIExt::CurrentDocument->DeleteKey(ID.c_str(), "Script");
-			else
-				CINIExt::CurrentDocument->WriteString(ID.c_str(), "Script", Script.c_str());
-			if (Tag == "")
-				CINIExt::CurrentDocument->DeleteKey(ID.c_str(), "Tag");
-			else
-				CINIExt::CurrentDocument->WriteString(ID.c_str(), "Tag", Tag.c_str());
-			CINIExt::CurrentDocument->WriteString(ID.c_str(), "VeteranLevel", VeteranLevel.c_str());
-			CINIExt::CurrentDocument->WriteString(ID.c_str(), "Priority", Priority.c_str());
-			CINIExt::CurrentDocument->WriteString(ID.c_str(), "Max", Max.c_str());
-			CINIExt::CurrentDocument->WriteString(ID.c_str(), "TechLevel", Techlevel.c_str());
-			if (TransportWaypoint == "")
-			{
-				UseTransportOrigin = false;
-				CINIExt::CurrentDocument->DeleteKey(ID.c_str(), "TransportWaypoint");
-			}
-			else
-			{
-				UseTransportOrigin = true;
-				if (STDHelpers::IsNumber(TransportWaypoint.c_str()))
-					CINIExt::CurrentDocument->WriteString(ID.c_str(), "TransportWaypoint", STDHelpers::WaypointToString(atoi(TransportWaypoint.c_str())));
-				else
-					CINIExt::CurrentDocument->WriteString(ID.c_str(), "TransportWaypoint", TransportWaypoint.c_str());
-			}
-			CINIExt::CurrentDocument->WriteString(ID.c_str(), "Group", Group.c_str());
-			if (STDHelpers::IsNumber(Waypoint.c_str()))
-				CINIExt::CurrentDocument->WriteString(ID.c_str(), "Waypoint", STDHelpers::WaypointToString(atoi(Waypoint.c_str())));
-			else
-				CINIExt::CurrentDocument->WriteString(ID.c_str(), "Waypoint", Waypoint.c_str());
-			CINIExt::CurrentDocument->WriteString(ID.c_str(), "MindControlDecision", MindControlDecision.c_str());
-
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "Full", Full);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "Whiner", Whiner);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "Droppod", Droppod);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "Suicide", Suicide);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "Loadable", Loadable);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "Prebuild", Prebuild);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "Annoyance", Annoyance);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "IonImmune", IonImmune);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "Recruiter", Recruiter);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "Reinforce", Reinforce);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "Aggressive", Aggressive);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "Autocreate", Autocreate);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "GuardSlower", GuardSlower);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "OnTransOnly", OnTransOnly);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "AvoidThreats", AvoidThreats);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "LooseRecruit", LooseRecruit);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "IsBaseDefense", IsBaseDefense);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "UseTransportOrigin", UseTransportOrigin);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "OnlyTargetHouseEnemy", OnlyTargetHouseEnemy);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "TransportsReturnOnUnload", TransportsReturnOnUnload);
-			CINIExt::CurrentDocument->WriteBool(ID.c_str(), "AreTeamMembersRecruitable", AreTeamMembersRecruitable);
-
-			UsedINIIndices.insert(ID);
-			CLuaConsole::updateTeam = true;
-		}
-		void delete_team_self() const
-		{
-			CINIExt::CurrentDocument->DeleteSection(ID.c_str());
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("TeamTypes"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					if (value == ID.c_str())
-					{
-						CINIExt::CurrentDocument->DeleteKey("TeamTypes", key);
-						break;
-					}
-				}
-			}
-			UsedINIIndices.erase(ID);
-			CLuaConsole::updateTeam = true;
-		}
-		static void delete_team(std::string id)
-		{
-			CINIExt::CurrentDocument->DeleteSection(id.c_str());
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("TeamTypes"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					if (value == id.c_str())
-					{
-						CINIExt::CurrentDocument->DeleteKey("TeamTypes", key);
-						break;
-					}
-				}
-			}
-			UsedINIIndices.erase(id);
-			CLuaConsole::updateTeam = true;
-		}
-		static std::vector<std::string> get_teams()
-		{
-			std::vector<std::string> ret;
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("TeamTypes"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					ret.push_back(value.GetString());
-				}
-			}
-			return ret;
-		}
 	};
 
-	class task_force
+	class task_force : public Binding
 	{
 	public:
 		std::string ID;
@@ -2924,30 +2779,29 @@ namespace LuaFunctions
 		std::string Group = "-1";
 		std::vector<int> Numbers;
 		std::vector<std::string> Units;
+        std::vector<Logic::Member> sourceRows;
 
 		task_force()
 		{
 			CLuaConsole::Lua.collect_garbage();
 			ID = GetAvailableIndex(EIndexType::TaskForce);
-			UsedINIIndices.insert(ID);
+            reserve(ID);
 		}
 		task_force(std::string id)
 		{
 			ID = id;
-			UsedINIIndices.insert(ID);
-		}
-		~task_force() {
-			release_id();
+            reserve(ID);
 		}
 		void change_id(std::string id)
 		{
-			UsedINIIndices.erase(ID);
-			UsedINIIndices.insert(id);
-			ID = id;
+            if (id != ID)
+            {
+                Bound = {};
+                ID = std::move(id);
+                reserve(ID);
+            }
 		}
-		void release_id() const {
-			UsedINIIndices.erase(ID);
-		}
+        void release_id() const { Reservation.reset(); }
 		void add_number(int num, std::string obj)
 		{
 			if (Units.size() >= 6)
@@ -2965,6 +2819,7 @@ namespace LuaFunctions
 			}
 			Numbers.push_back(num);
 			Units.push_back(obj);
+            sourceRows.emplace_back();
 		}
 		void delete_number(int index)
 		{
@@ -2973,6 +2828,7 @@ namespace LuaFunctions
 			{
 				Numbers.erase(Numbers.begin() + index);
 				Units.erase(Units.begin() + index);
+                if (index < sourceRows.size()) sourceRows.erase(sourceRows.begin() + index);
 			}
 		}
 		void replace_number(int index, int num, std::string obj)
@@ -2994,156 +2850,94 @@ namespace LuaFunctions
 			Numbers[index] = num;
 			Units[index] = obj;
 		}
-		static sol::object get_task_force(std::string id)
-		{
-			bool found = false;
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("TaskForces"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					if (value == id.c_str() && CINIExt::CurrentDocument->SectionExists(value))
-					{
-						found = true;
-						break;
-					}
-				}
-			}
-			if (found)
-			{
-				task_force ret;
-				ret.ID = id;
-				ret.Name = CINIExt::CurrentDocument->GetString(id.c_str(), "Name", "New task force").GetString();
-				ret.Group = CINIExt::CurrentDocument->GetString(id.c_str(), "Group", "-1").GetString();
-				FString key;
-				for (int i = 0; i < 6; ++i)
-				{
-					key.Format("%d", i);
-					if (CINIExt::CurrentDocument->KeyExists(id.c_str(), key))
-					{
-						auto atoms = STDHelpers::SplitString(CINIExt::CurrentDocument->GetString(id.c_str(), key, "1,E1"), 1);
-						ret.Numbers.push_back(atoi(atoms[0]));
-						ret.Units.push_back(atoms[1].GetString());
-					}
-				}
-				return sol::make_object(CLuaConsole::Lua, ret);
-			}
-			else
-			{
-				write_lua_console("Cannot find task force " + id);
-			}
-			return sol::make_object(CLuaConsole::Lua, sol::nil);
-		}
-		void apply() const
-		{
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("TaskForces"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					if (value == ID.c_str())
-					{
-						CINIExt::CurrentDocument->DeleteKey("TaskForces", key);
-						break;
-					}
-				}
-			}
-			CINIExt::CurrentDocument->WriteString("TaskForces", CINI::GetAvailableKey("TaskForces"), ID.c_str());
-			CINIExt::CurrentDocument->WriteString(ID.c_str(), "Name", Name.c_str());
-			CINIExt::CurrentDocument->WriteString(ID.c_str(), "Group", Group.c_str());
-			FString key;
-			FString value;
-			for (int i = 0; i < 6; ++i)
-			{
-				key.Format("%d", i);
-				CINIExt::CurrentDocument->DeleteKey(ID.c_str(), key);
-			}
-			for (int i = 0; i < Numbers.size(); ++i)
-			{
-				key.Format("%d", i);
-				value.Format("%d,%s", Numbers[i], Units[i].c_str());
-				CINIExt::CurrentDocument->WriteString(ID.c_str(), key, value);
-			}
-			UsedINIIndices.insert(ID);
-			CLuaConsole::updateTaskforce = true;
-		}
-		void delete_task_force_self() const
-		{
-			CINIExt::CurrentDocument->DeleteSection(ID.c_str());
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("TaskForces"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					if (value == ID.c_str())
-					{
-						CINIExt::CurrentDocument->DeleteKey("TaskForces", key);
-						break;
-					}
-				}
-			}
-			UsedINIIndices.erase(ID);
-			CLuaConsole::updateTaskforce = true;
-		}
-		static void delete_task_force(std::string id)
-		{
-			CINIExt::CurrentDocument->DeleteSection(id.c_str());
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("TaskForces"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					if (value == id.c_str())
-					{
-						CINIExt::CurrentDocument->DeleteKey("TaskForces", key);
-						break;
-					}
-				}
-			}
-			UsedINIIndices.erase(id);
-			CLuaConsole::updateTaskforce = true;
-		}
-		static std::vector<std::string> get_task_forces()
-		{
-			std::vector<std::string> ret;
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("TaskForces"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					ret.push_back(value.GetString());
-				}
-			}
-			return ret;
-		}
+        static sol::object get_task_force(std::string id)
+        {
+            const auto p = Logic::Get<Logic::TaskForce>(id);
+            if (!p || (p->Original && p->Original->Missing))
+            {
+                write_lua_console("Cannot find task force " + id);
+                return sol::make_object(CLuaConsole::Lua, sol::nil);
+            }
+            task_force ret(id);
+            ret.bindTo(p->Id);
+            ret.Name = p->Name;
+            ret.Group = std::to_string(p->Group);
+            for (const auto& member : p->Members)
+            {
+                if (member.Slot >= 6) break;
+                ret.Numbers.push_back(member.Count);
+                ret.Units.push_back(member.Unit);
+                ret.sourceRows.push_back(member);
+            }
+            return sol::make_object(CLuaConsole::Lua, ret);
+        }
+        void apply()
+        {
+            if (!valid() || ID.empty()) return;
+            auto next = draft<Logic::TaskForce>(ID);
+            next.Name = Name;
+            next.Group = atoi(Group.c_str());
+            auto& entries = next.Members;
+            const auto size = std::min({ Numbers.size(), Units.size(), size_t{6} });
+            const bool layout = std::count_if(entries.begin(), entries.end(), [](auto& m) { return m.Slot < 6; }) == size;
+            std::erase_if(entries, [](auto& m) { return m.Slot < 6; });
+            for (size_t i = 0; i < size; ++i)
+            {
+                auto m = i < sourceRows.size() && Bound ? sourceRows[i] : Logic::Member{};
+                if (!layout || !m.Serial) m.Slot = static_cast<int>(i);
+                m.Count = Numbers[i];
+                m.Unit = Units[i];
+                entries.insert(entries.begin() + i, m);
+            }
+            Logic::Current().Put(next);
+            if (auto item = Logic::Get<Logic::TaskForce>(ID))
+            {
+                bindTo(item->Id);
+                sourceRows.assign(item->Members.begin(), item->Members.begin() + size);
+            }
+        }
+        void delete_task_force_self() const
+        {
+            if (valid()) delete_task_force(ID);
+        }
+        static void delete_task_force(std::string id)
+        {
+            Logic::Current().Remove(Logic::Kind::TaskForce, id);
+        }
+        static std::vector<std::string> get_task_forces() { return logic_ids(Logic::Kind::TaskForce); }
+
 	};
 
-	class script
+	class script : public Binding
 	{
 	public:
 		std::string ID;
 		std::string Name = "New script";
 		std::vector<int> Actions;
 		std::vector<int> Params;
+        std::vector<Logic::ScriptLine> sourceRows;
 
 		script()
 		{
 			CLuaConsole::Lua.collect_garbage();
 			ID = GetAvailableIndex(EIndexType::Script);
-			UsedINIIndices.insert(ID);
+            reserve(ID);
 		}
 		script(std::string id)
 		{
 			ID = id;
-			UsedINIIndices.insert(ID);
-		}
-		~script() {
-			release_id();
+            reserve(ID);
 		}
 		void change_id(std::string id)
 		{
-			UsedINIIndices.erase(ID);
-			UsedINIIndices.insert(id);
-			ID = id;
+            if (id != ID)
+            {
+                Bound = {};
+                ID = std::move(id);
+                reserve(ID);
+            }
 		}
-		void release_id() const {
-			UsedINIIndices.erase(ID);
-		}
+        void release_id() const { Reservation.reset(); }
 		void add_action(int act, int par)
 		{
 			if (Actions.size() >= 50)
@@ -3153,6 +2947,7 @@ namespace LuaFunctions
 			}
 			Actions.push_back(act);
 			Params.push_back(par);
+            sourceRows.emplace_back();
 		}		
 		void delete_action(int index)
 		{
@@ -3161,6 +2956,7 @@ namespace LuaFunctions
 			{
 				Actions.erase(Actions.begin() + index);
 				Params.erase(Params.begin() + index);
+                if (index < sourceRows.size()) sourceRows.erase(sourceRows.begin() + index);
 			}
 		}
 		void replace_action(int index, int action, int param)
@@ -3172,44 +2968,26 @@ namespace LuaFunctions
 				Params[index] = param;
 			}
 		}
-		static sol::object get_script(std::string id)
-		{
-			bool found = false;
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("ScriptTypes"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					if (value == id.c_str() && CINIExt::CurrentDocument->SectionExists(value))
-					{
-						found = true;
-						break;
-					}
-				}
-			}
-			if (found)
-			{
-				script ret;
-				ret.ID = id;
-				ret.Name = CINIExt::CurrentDocument->GetString(id.c_str(), "Name", "New script").GetString();
-				FString key;
-				for (int i = 0; i < 50; ++i)
-				{
-					key.Format("%d", i);
-					if (CINIExt::CurrentDocument->KeyExists(id.c_str(), key))
-					{
-						auto atoms = STDHelpers::SplitString(CINIExt::CurrentDocument->GetString(id.c_str(), key, "0,0"), 1);
-						ret.Actions.push_back(atoi(atoms[0]));
-						ret.Params.push_back(atoi(atoms[1]));
-					}
-				}
-				return sol::make_object(CLuaConsole::Lua, ret);
-			}
-			else
-			{
-				write_lua_console("Cannot find script " + id);
-			}
-			return sol::make_object(CLuaConsole::Lua, sol::nil);
-		}
+        static sol::object get_script(std::string id)
+        {
+            const auto p = Logic::Get<Logic::Script>(id);
+            if (!p || (p->Original && p->Original->Missing))
+            {
+                write_lua_console("Cannot find script " + id);
+                return sol::make_object(CLuaConsole::Lua, sol::nil);
+            }
+            script ret(id);
+            ret.bindTo(p->Id);
+            ret.Name = p->Name;
+            for (const auto& line : p->Lines)
+            {
+                if (line.Slot >= 50) break;
+                ret.Actions.push_back(line.Action);
+                ret.Params.push_back(line.Number);
+                ret.sourceRows.push_back(line);
+            }
+            return sol::make_object(CLuaConsole::Lua, ret);
+        }
 		static std::string get_script_type(int scriptIdx, bool extra = false)
 		{
 			auto& fadata = CINI::FAData();
@@ -3307,86 +3085,48 @@ namespace LuaFunctions
 			return MAKELONG(param, extra_param);
 		}
 		
-		void apply() const
-		{
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("ScriptTypes"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					if (value == ID.c_str())
-					{
-						CINIExt::CurrentDocument->DeleteKey("ScriptTypes", key);
-						break;
-					}
-				}
-			}
-			CINIExt::CurrentDocument->WriteString("ScriptTypes", CINI::GetAvailableKey("ScriptTypes"), ID.c_str());
-			CINIExt::CurrentDocument->WriteString(ID.c_str(), "Name", Name.c_str());
-			FString key;
-			FString value;
-			for (int i = 0; i < 50; ++i)
-			{
-				key.Format("%d", i);
-				CINIExt::CurrentDocument->DeleteKey(ID.c_str(), key);
-			}
-			for (int i = 0; i < Actions.size(); ++i)
-			{
-				key.Format("%d", i);
-				value.Format("%d,%d", Actions[i], Params[i]);
-				CINIExt::CurrentDocument->WriteString(ID.c_str(), key, value);
-			}
-			UsedINIIndices.insert(ID);
-			CLuaConsole::updateScript = true;
-		}
-		void delete_script_self() const
-		{
-			CINIExt::CurrentDocument->DeleteSection(ID.c_str());
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("ScriptTypes"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					if (value == ID.c_str())
-					{
-						CINIExt::CurrentDocument->DeleteKey("ScriptTypes", key);
-						break;
-					}
-				}
-			}	
-			UsedINIIndices.erase(ID);
-			CLuaConsole::updateScript = true;
-		}
-		static void delete_script(std::string id)
-		{
-			CINIExt::CurrentDocument->DeleteSection(id.c_str());
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("ScriptTypes"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					if (value == id.c_str())
-					{
-						CINIExt::CurrentDocument->DeleteKey("ScriptTypes", key);
-						break;
-					}
-				}
-			}	
-			UsedINIIndices.erase(id);
-			CLuaConsole::updateScript = true;
-		}
-		static std::vector<std::string> get_scripts()
-		{
-			std::vector<std::string> ret;
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("ScriptTypes"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					ret.push_back(value.GetString());
-				}
-			}
-			return ret;
-		}
+        void apply()
+        {
+            if (!valid() || ID.empty()) return;
+            auto next = draft<Logic::Script>(ID);
+            next.Name = Name;
+            auto& lines = next.Lines;
+            const auto size = std::min({ Actions.size(), Params.size(), size_t{50} });
+            const bool layout = std::count_if(lines.begin(), lines.end(), [](auto& m) { return m.Slot < 50; }) == size;
+            std::erase_if(lines, [](auto& line) { return line.Slot < 50; });
+            for (size_t i = 0; i < size; ++i)
+            {
+                auto line = i < sourceRows.size() ? sourceRows[i] : Logic::ScriptLine{};
+                if (!layout || !line.Serial || !Bound) line.Slot = static_cast<int>(i);
+                if (!line.Serial || line.Action != Actions[i] || line.Number != Params[i])
+                {
+                    line.Argument = std::to_string(Params[i]);
+                    if (line.Action != Actions[i]) line.Extra.reset();
+                }
+                if (!Bound) { line.Serial = 0; line.SourceSlot = -1; }
+                line.Action = Actions[i];
+                lines.insert(lines.begin() + i, line);
+            }
+            Logic::Current().Put(next);
+            if (auto item = Logic::Get<Logic::Script>(ID))
+            {
+                bindTo(item->Id);
+                sourceRows.assign(item->Lines.begin(), item->Lines.begin() + size);
+            }
+        }
+        void delete_script_self() const
+        {
+            if (valid()) delete_script(ID);
+        }
+        static void delete_script(std::string id)
+        {
+            Logic::Current().Remove(Logic::Kind::Script, id);
+        }
+        static std::vector<std::string> get_scripts() { return logic_ids(Logic::Kind::Script); }
+
 	};
 
-	class ai_trigger
+	class ai_trigger : public Binding
 	{
 	public:
 		std::string ID;
@@ -3417,193 +3157,96 @@ namespace LuaFunctions
 		{
 			CLuaConsole::Lua.collect_garbage();
 			ID = GetAvailableIndex(EIndexType::AITrigger);
-			UsedINIIndices.insert(ID);
+            reserve(ID);
 		}
 		ai_trigger(std::string id)
 		{
 			ID = id;
-			UsedINIIndices.insert(ID);
+            reserve(ID);
 		}
-		~ai_trigger() {
-			release_id();
-		}
-		static sol::object get_ai_trigger(std::string id)
-		{	
-			auto atoms = STDHelpers::SplitString(CINIExt::CurrentDocument().GetString("AITriggerTypes", id.c_str()));
-			if (atoms.size() >= 18)
-			{
-				ai_trigger ret(id);
-				ret.ID = id;
-				ret.Name = atoms[0].GetString();
-				ret.Team1 = atoms[1].GetString();
-				ret.House = atoms[2].GetString();
-				ret.TechLevel = atoms[3].GetString();
-				ret.ConditionType = atoms[4].GetString();
-				ret.ComparisonObject = atoms[5].GetString();
-				for (int i = 0; i < 8; i++) {
-					ret.Comparators[i] = ReadComparator(atoms[6], i);
-				}
-				ret.InitialWeight = std::atof(atoms[7]);
-				ret.MinWeight = std::atof(atoms[8]);
-				ret.MaxWeight = std::atof(atoms[9]);
-				ret.IsForSkirmish = atoms[10] == "0" ? false : true;
-				ret.unused = atoms[11].GetString();
-				ret.Side = atoms[12].GetString();
-				ret.IsBaseDefense = atoms[13] == "0" ? false : true;
-				ret.Team2 = atoms[14].GetString();
-				ret.EnabledInE = atoms[15] == "0" ? false : true;
-				ret.EnabledInM = atoms[16] == "0" ? false : true;
-				ret.EnabledInH = atoms[17] == "0" ? false : true;
-				ret.Amount = ret.Comparators[0];
-				ret.Comparator = std::to_string(ret.Comparators[1]);
-
-				ret.Enabled = CINIExt::CurrentDocument().GetBool("AITriggerTypesEnable", id.c_str());
-				return sol::make_object(CLuaConsole::Lua, ret);
-			}
-			else
-			{
-				write_lua_console("Cannot find AI trigger " + id);
-			}
-			return sol::make_object(CLuaConsole::Lua, sol::nil);
-		}
-		void apply()
-		{
-			Comparators[0] = Amount;
-			if (Comparator == "<" || Comparator == "0")
-				Comparators[1] = 0;
-			else if (Comparator == "<=" || Comparator == "1")
-				Comparators[1] = 1;
-			else if (Comparator == "==" || Comparator == "=" || Comparator == "2")
-				Comparators[1] = 2;
-			else if (Comparator == ">=" || Comparator == "3")
-				Comparators[1] = 3;
-			else if (Comparator == ">" || Comparator == "4")
-				Comparators[1] = 4;
-			else if (Comparator == "!=" || Comparator == "~=" || Comparator == "5")
-				Comparators[1] = 5;
-			else
-				Comparators[1] = 0;
-			FString value;
-			FString comparator = "";
-			for (int i = 0; i < 8; i++) {
-				comparator += SaveComparator(Comparators[i]);
-			}
-			std::ostringstream oss;
-			oss.precision(6);
-			oss << std::fixed << InitialWeight;
-			std::string initial = oss.str();
-			oss.str("");
-			oss.precision(6);
-			oss << std::fixed << MinWeight;
-			std::string min = oss.str();
-			oss.str("");
-			oss.precision(6);
-			oss << std::fixed << MaxWeight;
-			std::string max = oss.str();
-			oss.str("");
-
-			value.Format("%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s",
-				Name.c_str(),
-				Team1.c_str(),
-				House.c_str(),
-				TechLevel.c_str(),
-				ConditionType.c_str(),
-				ComparisonObject.c_str(),
-				comparator,
-				initial.c_str(),
-				min.c_str(),
-				max.c_str(),
-				IsForSkirmish ? "1" : "0",
-				unused.c_str(),
-				Side.c_str(),
-				IsBaseDefense ? "1" : "0",
-				Team2.c_str(),
-				EnabledInE ? "1" : "0",
-				EnabledInM ? "1" : "0",
-				EnabledInH ? "1" : "0"
-			);
-			if (Enabled) {
-				CINIExt::CurrentDocument->WriteBool("AITriggerTypesEnable", ID.c_str(), Enabled);
-			}
-			else {
-				CINIExt::CurrentDocument->DeleteKey("AITriggerTypesEnable", ID.c_str());
-			}
-			CINIExt::CurrentDocument->WriteString("AITriggerTypes", ID.c_str(), value);
-			UsedINIIndices.insert(ID);
-			CLuaConsole::updateAITrigger = true;
-		}
+        static sol::object get_ai_trigger(std::string id)
+        {
+            const auto p = Logic::Get<AITrigger>(id);
+            if (!p || (p->Original && p->Original->Missing))
+            {
+                write_lua_console("Cannot find ai trigger " + id);
+                return sol::make_object(CLuaConsole::Lua, sol::nil);
+            }
+            ai_trigger ret(id);
+            ret.bindTo(p->Id);
+            ret.Name = p->Name;
+            ret.Team1 = p->Team1;
+            ret.House = p->House;
+            ret.TechLevel = std::to_string(p->TechLevel);
+            ret.ConditionType = std::to_string(p->ConditionType);
+            ret.ComparisonObject = p->ComparisonObject;
+            ret.InitialWeight = p->InitialWeight;
+            ret.MinWeight = p->MinWeight;
+            ret.MaxWeight = p->MaxWeight;
+            ret.IsForSkirmish = p->IsForSkirmish;
+            ret.unused = p->unused;
+            ret.Side = std::to_string(p->Side);
+            ret.IsBaseDefense = p->IsBaseDefense;
+            ret.Team2 = p->Team2;
+            ret.EnabledInE = p->EnabledInE;
+            ret.EnabledInM = p->EnabledInM;
+            ret.EnabledInH = p->EnabledInH;
+            ret.Enabled = p->Enabled;
+            std::copy_n(p->Comparator, 8, ret.Comparators);
+            ret.Amount = p->Comparator[0];
+            ret.Comparator = std::to_string(p->Comparator[1]);
+            return sol::make_object(CLuaConsole::Lua, ret);
+        }
+        void apply()
+        {
+            if (!valid() || ID.empty()) return;
+            auto next = draft<AITrigger>(ID);
+            next.Name = Name;
+            next.Team1 = Team1;
+            next.House = House;
+            next.TechLevel = atoi(TechLevel.c_str());
+            next.ConditionType = atoi(ConditionType.c_str());
+            next.ComparisonObject = ComparisonObject;
+            next.InitialWeight = InitialWeight;
+            next.MinWeight = MinWeight;
+            next.MaxWeight = MaxWeight;
+            next.IsForSkirmish = IsForSkirmish;
+            next.unused = unused;
+            next.Side = atoi(Side.c_str());
+            next.IsBaseDefense = IsBaseDefense;
+            next.Team2 = Team2;
+            next.EnabledInE = EnabledInE;
+            next.EnabledInM = EnabledInM;
+            next.EnabledInH = EnabledInH;
+            next.Enabled = Enabled;
+            Comparators[0] = Amount;
+            Comparators[1] = atoi(Comparator.c_str());
+            std::copy_n(Comparators, 8, next.Comparator);
+            Logic::Current().Put(next);
+            if (auto item = Logic::Get<AITrigger>(ID))
+            {
+                bindTo(item->Id);
+            }
+        }
 		void change_id(std::string id)
 		{
-			UsedINIIndices.erase(ID);
-			UsedINIIndices.insert(id);
-			ID = id;
+            if (id != ID)
+            {
+                Bound = {};
+                ID = std::move(id);
+                reserve(ID);
+            }
 		}
-		void release_id() const {
-			UsedINIIndices.erase(ID);
-		}
-		void delete_ai_trigger_self() const
-		{
-			CINIExt::CurrentDocument->DeleteKey("AITriggerTypes", ID.c_str());
-			CINIExt::CurrentDocument->DeleteKey("AITriggerTypesEnable", ID.c_str());
-			UsedINIIndices.erase(ID);
-			CLuaConsole::updateAITrigger = true;
-		}
-		static void delete_ai_trigger(std::string ID)
-		{
-			CINIExt::CurrentDocument->DeleteKey("AITriggerTypes", ID.c_str());
-			CINIExt::CurrentDocument->DeleteKey("AITriggerTypesEnable", ID.c_str());
-			UsedINIIndices.erase(ID);
-			CLuaConsole::updateAITrigger = true;
-		}
-		static std::vector<std::string> get_ai_triggers()
-		{
-			std::vector<std::string> ret;
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("AITriggerTypes"))
-			{
-				for (const auto& [key, value] : pSection->GetEntities())
-				{
-					ret.push_back(key.GetString());
-				}
-			}
-			return ret;
-		}
-
-	private:
-		static int ReadComparator(FString text, int index)
-		{
-			int num = 0;
-			if (text.GetLength() != 64) return num;
-			if (index < 0 || index > 7) return num;
-
-			auto thisText = text.Mid(8 * index, 8);
-			unsigned char bytes[4]{ 0 };
-			for (int i = 0; i < 4; ++i) {
-				bytes[i] = static_cast<unsigned char>(strtol(thisText.Mid(2 * i, 2), NULL, 16));
-
-			}
-			num |= (bytes[0] << 0);
-			num |= (bytes[1] << 8);
-			num |= (bytes[2] << 16);
-			num |= (bytes[3] << 24);
-
-			return num;
-		}
-		static FString SaveComparator(int comparator)
-		{
-			FString ret = "";
-
-			std::stringstream ss;
-			ss << std::hex << comparator;
-			FString bigEndian = ss.str();
-			while (bigEndian.GetLength() < 8) {
-				bigEndian = "0" + bigEndian;
-			}
-
-			for (int i = 3; i >= 0; --i) {
-				ret += bigEndian.Mid(2 * i, 2);
-			}
-			return ret;
-		}
+        void release_id() const { Reservation.reset(); }
+        void delete_ai_trigger_self() const
+        {
+            if (valid()) delete_ai_trigger(ID);
+        }
+        static void delete_ai_trigger(std::string id)
+        {
+            Logic::Current().Remove(Logic::Kind::AITrigger, id);
+        }
+        static std::vector<std::string> get_ai_triggers() { return logic_ids(Logic::Kind::AITrigger); }
 
 	};
 
@@ -3685,6 +3328,8 @@ namespace LuaFunctions
 
 	static void place_terrain(int y, int x, std::string id)
 	{
+		if (!MapFormat::CanPackCell(x, y))
+			return;
 		int pos = CMapData::Instance->GetCoordIndex(x, y);
 		if (CMapData::Instance->IsCoordInMap(x, y))
 		{
@@ -3937,73 +3582,42 @@ namespace LuaFunctions
 
 	static int place_waypoint(int y, int x, int index = -1)
 	{
-		if (!CMapData::Instance->IsCoordInMap(x, y))
+		if (!CMapData::Instance->IsCoordInMap(x, y) || !MapFormat::CanPackCell(x, y))
 			return -1;
-		int oldWp = CMapData::Instance->GetCellAt(x, y)->Waypoint;
-		if (oldWp > -1)
+		auto& pool = MapObjects::Objects(MapObjects::Kind::Waypoint);
+		if (auto* wp = pool.At(CMapData::Instance->GetCellAt(x, y)->Waypoint))
 		{
-			write_lua_console(std::format("Waypoint {} already exists at ({},{}), abort.", 
-				CINIExt::CurrentDocument->GetKeyAt("Waypoints", oldWp).GetString(), x, y));
-			return atoi(CINIExt::CurrentDocument->GetKeyAt("Waypoints", oldWp));
+			write_lua_console(std::format("Waypoint {} already exists at ({},{}), abort.", wp->Key.c_str(), x, y));
+			return wp->KeyNumber;
 		}
-
+		if (index < 0) index = atoi(pool.AvailableKey().c_str());
+		MapObjects::SetWaypoint(std::to_string(index).c_str(), x, y);
 		CLuaConsole::needRedraw = true;
-		if (index < 0)
-		{
-			index = atoi(CINIExt::CurrentDocument->GetAvailableKey("Waypoints"));
-		}
-		FString key;
-		FString value;
-		key.Format("%d", index);
-		value.Format("%d", x * 1000 + y);
-		CINIExt::CurrentDocument->WriteString("Waypoints", key, value);
-		CMapData::Instance->UpdateFieldWaypointData(false);
 		return index;
 	}
 
 	static void remove_waypoint(int index)
 	{
-		CLuaConsole::needRedraw = true;
-		if (auto pSection = CINIExt::CurrentDocument->GetSection("Waypoints"))
+		auto& pool = MapObjects::Objects(MapObjects::Kind::Waypoint);
+		if (auto* wp = pool.Find(std::to_string(index)))
 		{
-			FString key;
-			key.Format("%d", index);
-			if (CINIExt::CurrentDocument->KeyExists("Waypoints", key))
-			{
-				auto&& value = pSection->GetString(key);
-				int x = atoi(value) / 1000;
-				int y = atoi(value) % 1000;
-				CINIExt::CurrentDocument->DeleteKey(pSection, key);
-				CMapData::Instance->UpdateFieldWaypointData(false);
-
-				if (CMapData::Instance->IsMultiOnly())
-				{
-					int k, l;
-					for (k = -1; k < 2; k++)
-						for (l = -1; l < 2; l++)
-							CMapData::Instance->UpdateMapPreviewAt(x + k, y + l);
-				}
-			}
+			pool.Remove(wp->Id);
+			CLuaConsole::needRedraw = true;
 		}
 	}
 
 	static void remove_waypoint_at(int y, int x)
 	{
-		if (!CMapData::Instance->IsCoordInMap(x, y))
-			return;
-		int index = CMapData::Instance->GetCellAt(x, y)->Waypoint;
-		if (index > -1)
-			remove_waypoint(atoi(CINIExt::CurrentDocument->GetKeyAt("Waypoints", index)));
+		if (!CMapData::Instance->IsCoordInMap(x, y)) return;
+		if (MapObjects::Objects(MapObjects::Kind::Waypoint).Remove(CMapData::Instance->GetCellAt(x, y)->Waypoint))
+			CLuaConsole::needRedraw = true;
 	}
 
 	static int get_waypoint(int index)
 	{
-		if (auto pSection = CINIExt::CurrentDocument->GetSection("Waypoints"))
-		{
-			if (auto pKey = pSection->GetKeyAt(index))
-				return atoi(pKey->GetString());
-		}
-		return -1;
+		const auto& pool = MapObjects::Objects(MapObjects::Kind::Waypoint);
+		const auto* wp = pool.At(pool.SlotAt(index));
+		return wp ? wp->KeyNumber : -1;
 	}
 
 	static std::string get_string(std::string section, std::string key, std::string def = "", std::string loadFrom = "map")
@@ -4130,6 +3744,7 @@ namespace LuaFunctions
 		ExtraWindow::LoadFrom(mmh, loadFrom.c_str());
 		for (auto pINI : mmh.GetINIData())
 		{
+			MapObjects::BeforeDocument(pINI);
 			if (pINI)
 			{
 				auto itr = pINI->Dict.begin();
@@ -4342,25 +3957,33 @@ namespace LuaFunctions
 	static void write_string(std::string section, std::string key, std::string value)
 	{
 		CINIExt::CurrentDocument->WriteString(section.c_str(), key.c_str(), value.c_str());
+		if (MapObjects::SectionKind(section) != MapObjects::Kind::Count)
+			CLuaConsole::needRedraw = true;
 	}
 
 	static void delete_key(std::string section, std::string key)
 	{
 		CINIExt::CurrentDocument->DeleteKey(section.c_str(), key.c_str());
+		if (MapObjects::SectionKind(section) != MapObjects::Kind::Count)
+			CLuaConsole::needRedraw = true;
 	}
 
 	static void delete_section(std::string section)
 	{
 		CINIExt::CurrentDocument->DeleteSection(section.c_str());
+		if (MapObjects::SectionKind(section) != MapObjects::Kind::Count)
+			CLuaConsole::needRedraw = true;
 	}
 
 	static std::string get_free_waypoint()
 	{
-		return CINIExt::CurrentDocument->GetAvailableKey("Waypoints").GetString();
+		return MapObjects::Objects(MapObjects::Kind::Waypoint).AvailableKey();
 	}
 
 	static std::string get_free_key(std::string section)
 	{
+		if (auto kind = MapObjects::SectionKind(section); kind != MapObjects::Kind::Count)
+			return MapObjects::Objects(kind).AvailableKey();
 		return CINIExt::CurrentDocument->GetAvailableKey(section.c_str()).GetString();
 	}
 
@@ -4455,8 +4078,8 @@ namespace LuaFunctions
 	{
 		if (x < 0)
 		{
-			CMapData::Instance->DeleteInfantryData(indexY);
-			CMapData::Instance->UpdateFieldInfantryData(FALSE);
+			auto& pool = MapObjects::Objects(MapObjects::Kind::Infantry);
+			pool.Remove(pool.SlotAt(indexY));
 			CLuaConsole::needRedraw = true;
 		}
 		else
@@ -4468,7 +4091,6 @@ namespace LuaFunctions
 			if (idx > -1)
 			{
 				CMapData::Instance->DeleteInfantryData(idx);
-				CMapData::Instance->UpdateFieldInfantryData(FALSE);
 				CLuaConsole::needRedraw = true;
 			}
 		}
@@ -4476,31 +4098,11 @@ namespace LuaFunctions
 
 	static infantry get_infantry(int indexY, int x = -1, int pos = -1)
 	{
-		infantry ret{ "","" ,-1 ,-1 };
-		if (x < 0)
-		{
-			CInfantryData obj;
-			CMapData::Instance->GetInfantryData(indexY, obj);
-			if (!obj.Flag)
-				return infantry::convert(obj);
-		}
-		else
-		{
-			if (!CMapData::Instance->IsCoordInMap(x, indexY))
-			{
-				return ret;
-			}
-
-			int idx = CMapDataExt::GetInfantryAt(CMapData::Instance->GetCoordIndex(x, indexY), pos);
-			if (idx > -1)
-			{
-				CInfantryData obj;
-				CMapData::Instance->GetInfantryData(idx, obj);
-				if (!obj.Flag)
-					return infantry::convert(obj);
-			}
-		}
-		return ret;
+		const auto& pool = MapObjects::Objects(MapObjects::Kind::Infantry);
+		if (x >= 0 && !CMapData::Instance->IsCoordInMap(x, indexY)) return {"", "", -1, -1};
+		const int slot = x < 0 ? pool.SlotAt(indexY) : CMapDataExt::GetInfantryAt(CMapData::Instance->GetCoordIndex(x, indexY), pos);
+		if (const auto* obj = pool.At(slot)) return infantry::convert(*obj);
+		return {"", "", -1, -1};
 	}
 
 	static void place_unit(std::string house, std::string type, int y, int x)
@@ -4517,7 +4119,8 @@ namespace LuaFunctions
 	{
 		if (x < 0)
 		{
-			CMapData::Instance->DeleteUnitData(indexY);
+			auto& pool = MapObjects::Objects(MapObjects::Kind::Unit);
+			pool.Remove(pool.SlotAt(indexY));
 			CLuaConsole::needRedraw = true;
 		}
 		else
@@ -4536,27 +4139,11 @@ namespace LuaFunctions
 	
 	static unit get_unit(int indexY, int x = -1)
 	{
-		unit ret = { "","",-1,-1 };
-		if (x < 0)
-		{
-			CUnitData obj;
-			CMapData::Instance->GetUnitData(indexY, obj);
-			return unit::convert(obj);
-		}
-		else
-		{
-			if (!CMapData::Instance->IsCoordInMap(x, indexY))
-				return ret;
-
-			auto idx = CMapData::Instance->GetCellAt(x, indexY)->Unit;
-			if (idx > -1)
-			{
-				CUnitData obj;
-				CMapData::Instance->GetUnitData(idx, obj);
-				return unit::convert(obj);
-			}
-		}
-		return ret;
+		const auto& pool = MapObjects::Objects(MapObjects::Kind::Unit);
+		if (x >= 0 && !CMapData::Instance->IsCoordInMap(x, indexY)) return {"", "", -1, -1};
+		const int slot = x < 0 ? pool.SlotAt(indexY) : CMapData::Instance->GetCellAt(x, indexY)->Unit;
+		if (const auto* obj = pool.At(slot)) return unit::convert(*obj);
+		return {"", "", -1, -1};
 	}
 
 	static void place_aircraft(std::string house, std::string type, int y, int x)
@@ -4573,7 +4160,8 @@ namespace LuaFunctions
 	{
 		if (x < 0)
 		{
-			CMapData::Instance->DeleteAircraftData(indexY);
+			auto& pool = MapObjects::Objects(MapObjects::Kind::Aircraft);
+			pool.Remove(pool.SlotAt(indexY));
 			CLuaConsole::needRedraw = true;
 		}
 		else
@@ -4592,27 +4180,11 @@ namespace LuaFunctions
 
 	static aircraft get_aircraft(int indexY, int x = -1)
 	{
-		aircraft ret = { "","",-1,-1 };
-		if (x < 0)
-		{
-			CAircraftData obj;
-			CMapData::Instance->GetAircraftData(indexY, obj);
-			return aircraft::convert(obj);
-		}
-		else
-		{
-			if (!CMapData::Instance->IsCoordInMap(x, indexY))
-				return ret;
-
-			auto idx = CMapData::Instance->GetCellAt(x, indexY)->Aircraft;
-			if (idx > -1)
-			{
-				CAircraftData obj;
-				CMapData::Instance->GetAircraftData(idx, obj);
-				return aircraft::convert(obj);
-			}
-		}
-		return ret;
+		const auto& pool = MapObjects::Objects(MapObjects::Kind::Aircraft);
+		if (x >= 0 && !CMapData::Instance->IsCoordInMap(x, indexY)) return {"", "", -1, -1};
+		const int slot = x < 0 ? pool.SlotAt(indexY) : CMapData::Instance->GetCellAt(x, indexY)->Aircraft;
+		if (const auto* obj = pool.At(slot)) return aircraft::convert(*obj);
+		return {"", "", -1, -1};
 	}
 
 	static void place_building(std::string house, std::string type, int y, int x, bool ignoreOverlap = false)
@@ -4630,17 +4202,15 @@ namespace LuaFunctions
 		ExtConfigs::PlaceStructureOverlappingCheck = oldCheck;
 
 		CLuaConsole::needRedraw = true; 
-		CLuaConsole::updateBuilding = true;
 	}
 
 	static void remove_building(int indexY, int x = -1)
 	{
 		if (x < 0)
 		{
-			CMapDataExt::DeleteBuildingByIniID = true;
-			CMapData::Instance->DeleteBuildingData(indexY);
+			auto& pool = MapObjects::Objects(MapObjects::Kind::Building);
+			pool.Remove(pool.SlotAt(indexY));
 			CLuaConsole::needRedraw = true;
-			CMapDataExt::DeleteBuildingByIniID = false;
 		}
 		else
 		{
@@ -4659,33 +4229,17 @@ namespace LuaFunctions
 
 	static building get_building(int indexY, int x = -1)
 	{
-		building ret = { "","",-1,-1 };
-		if (x < 0)
-		{
-			CBuildingData obj;
-			CMapDataExt::GetBuildingDataByIniID(indexY, obj);
-			return building::convert(obj);
-		}
-		else
-		{
-			if (!CMapData::Instance->IsCoordInMap(x, indexY))
-				return ret;
-
-			auto idx = CMapData::Instance->GetCellAt(x, indexY)->Structure;
-			if (idx > -1)
-			{
-				CBuildingData obj;
-				CMapData::Instance->GetBuildingData(idx, obj);
-				return building::convert(obj);
-			}
-		}
-		return ret;
+		const auto& pool = MapObjects::Objects(MapObjects::Kind::Building);
+		if (x >= 0 && !CMapData::Instance->IsCoordInMap(x, indexY)) return {"", "", -1, -1};
+		const int slot = x < 0 ? pool.SlotAt(indexY) : CMapData::Instance->GetCellAt(x, indexY)->Structure;
+		if (const auto* obj = pool.At(slot)) return building::convert(*obj);
+		return {"", "", -1, -1};
 	}
 
 	static std::vector<building> get_buildings()
 	{
 		std::vector<building> ret;
-		for (int i = 0; i < CINIExt::CurrentDocument->GetKeyCount("Structures"); ++i)
+		for (int i = 0; i < MapObjects::Objects(MapObjects::Kind::Building).Size(); ++i)
 		{
 			auto obj = get_building(i);
 			if (!obj.TypeID.empty())
@@ -4771,7 +4325,7 @@ namespace LuaFunctions
 	static std::vector<aircraft> get_aircrafts()
 	{
 		std::vector<aircraft> ret;
-		for (int i = 0; i < CINIExt::CurrentDocument->GetKeyCount("Aircraft"); ++i)
+		for (int i = 0; i < MapObjects::Objects(MapObjects::Kind::Aircraft).Size(); ++i)
 		{
 			auto obj = get_aircraft(i);
 			if (!obj.TypeID.empty())
@@ -4783,7 +4337,7 @@ namespace LuaFunctions
 	static std::vector<infantry> get_infantries()
 	{
 		std::vector<infantry> ret;
-		for (int i = 0; i < CINIExt::CurrentDocument->GetKeyCount("Infantry"); ++i)
+		for (int i = 0; i < MapObjects::Objects(MapObjects::Kind::Infantry).Size(); ++i)
 		{
 			auto obj = get_infantry(i);
 			if (!obj.TypeID.empty())
@@ -4795,7 +4349,7 @@ namespace LuaFunctions
 	static std::vector<unit> get_units()
 	{
 		std::vector<unit> ret;
-		for (int i = 0; i < CINIExt::CurrentDocument->GetKeyCount("Units"); ++i)
+		for (int i = 0; i < MapObjects::Objects(MapObjects::Kind::Unit).Size(); ++i)
 		{
 			auto obj = get_unit(i);
 			if (!obj.TypeID.empty())
@@ -4838,45 +4392,34 @@ namespace LuaFunctions
 
 	static void place_celltag(int y, int x, std::string id)
 	{
-		FString key;
-		key.Format("%d", x * 1000 + y);
-		if (CINIExt::CurrentDocument->KeyExists("CellTags", key))
+		if (!MapFormat::CanPackCell(x, y)) return;
+		const auto& pool = MapObjects::Objects(MapObjects::Kind::CellTag);
+		if (const auto* tag = pool.Find(MapObjects::CellKey(x, y)))
 		{
-			write_lua_console(std::format("CellTag {} already exists at ({},{}), abort.",
-				CINIExt::CurrentDocument->GetString("CellTags", key).GetString(), x, y));
+			write_lua_console(std::format("CellTag {} already exists at ({},{}), abort.", tag->Tag.c_str(), x, y));
 			return;
 		}
-		CINIExt::CurrentDocument->WriteString("CellTags", key, id.c_str());
+		MapObjects::SetCellTag(x, y, id.c_str());
 		CLuaConsole::needRedraw = true;
-		CLuaConsole::updateCellTag = true;
 	}
 
 	static void remove_celltags(std::string id)
 	{
-		std::vector<FString> keys;
-		if (auto pSection = CINIExt::CurrentDocument->GetSection("CellTags"))
-		{
-			for (const auto& [key, value] : pSection->GetEntities())
-			{
-				if (value == id.c_str())
-					keys.push_back(key);
-			}
-		}
-		for (const auto& key : keys)
-		{
-			CINIExt::CurrentDocument->DeleteKey("CellTags", key);
-		}
+		auto& pool = MapObjects::Objects(MapObjects::Kind::CellTag);
+		for (int slot = 0; slot < pool.Capacity(); ++slot)
+			if (const auto* tag = pool.At(slot); tag && tag->Tag == id)
+				pool.Remove(slot);
 		CLuaConsole::needRedraw = true;
-		CLuaConsole::updateCellTag = true;
 	}
 
 	static void remove_celltag(int y, int x)
 	{
-		FString key;
-		key.Format("%d", x * 1000 + y);
-		CINIExt::CurrentDocument->DeleteKey("CellTags", key);
-		CLuaConsole::needRedraw = true;
-		CLuaConsole::updateCellTag = true;
+		auto& pool = MapObjects::Objects(MapObjects::Kind::CellTag);
+		if (const auto* tag = pool.Find(MapObjects::CellKey(x, y)))
+		{
+			pool.Remove(tag->Id);
+			CLuaConsole::needRedraw = true;
+		}
 	}
 
 	static void place_node(std::string house, std::string type, int y, int x, int index = -1)
@@ -5001,18 +4544,18 @@ namespace LuaFunctions
 		auto& pCellExt = CMapDataExt::CellDataExts[pos];
 		c.X = x;
 		c.Y = y;
-		c.Unit = pCell->Unit;
-		c.Infantry_1 = pCell->Infantry[0];
-		c.Infantry_2 = pCell->Infantry[1];
-		c.Infantry_3 = pCell->Infantry[2];
-		c.Aircraft = pCell->Aircraft;
-		c.Structure = pCell->Structure > -1 ? CMapDataExt::StructureIndexMap[pCell->Structure] : -1;
+		c.Unit = MapObjects::Objects(MapObjects::Kind::Unit).Ordinal(pCell->Unit);
+		c.Infantry_1 = MapObjects::Objects(MapObjects::Kind::Infantry).Ordinal(pCell->Infantry[0]);
+		c.Infantry_2 = MapObjects::Objects(MapObjects::Kind::Infantry).Ordinal(pCell->Infantry[1]);
+		c.Infantry_3 = MapObjects::Objects(MapObjects::Kind::Infantry).Ordinal(pCell->Infantry[2]);
+		c.Aircraft = MapObjects::Objects(MapObjects::Kind::Aircraft).Ordinal(pCell->Aircraft);
+		c.Structure = MapObjects::Objects(MapObjects::Kind::Building).Ordinal(pCell->Structure);
 		c.TypeListIndex = pCell->TypeListIndex;
-		c.Terrain = pCell->Terrain;
+		c.Terrain = MapObjects::Objects(MapObjects::Kind::Terrain).Ordinal(pCell->Terrain);
 		c.TerrainType = pCell->TerrainType;
 		c.Smudge = pCell->Smudge;
 		c.SmudgeType = pCell->SmudgeType;
-		c.Waypoint = pCell->Waypoint;
+		c.Waypoint = MapObjects::Objects(MapObjects::Kind::Waypoint).Ordinal(pCell->Waypoint);
 		c.BuildingID = pCell->BaseNode.BuildingID;
 		c.BasenodeID = pCell->BaseNode.BasenodeID;
 		c.House = pCell->BaseNode.House.GetString();
@@ -5023,7 +4566,7 @@ namespace LuaFunctions
 		c.TileSubIndex = pCell->TileSubIndex;
 		c.Height = pCell->Height;
 		c.IceGrowth = pCell->IceGrowth;
-		c.CellTag = pCell->CellTag;
+		c.CellTag = MapObjects::Objects(MapObjects::Kind::CellTag).Ordinal(pCell->CellTag);
 		c.Tube = pCell->Tube;
 		c.TubeDataIndex = pCell->TubeDataIndex;
 		c.StatusFlag = pCell->StatusFlag;
@@ -5311,6 +4854,7 @@ namespace LuaFunctions
 		if (previewOption > 2)
 			previewOption = 2;
 
+		MapObjects::FlushAll();
 		CMapData::Instance->UpdateINIFile(SaveMapFlag::UpdateMapFieldData);
 
 		if (SaveMapExt::SaveMap(&CINIExt::CurrentDocument, CFinalSunDlg::Instance(), target, previewOption, false, false))
@@ -5348,6 +4892,7 @@ namespace LuaFunctions
 
 	static int create_snapshot()
 	{
+		MapObjects::FlushAll();
 		CMapData::Instance->UpdateINIFile(SaveMapFlag::UpdateMapFieldData);
 		auto ini = &CMapData::Instance->INI;
 		int version = 1;
@@ -5355,9 +4900,12 @@ namespace LuaFunctions
 			version++;
 
 		auto& snapshot = snapshots[version];
+		for (const auto* name : MapObjects::Sections)
+			snapshot.objectSections.Record(*ini, name);
 		auto itr = ini->Dict.begin();
 		for (size_t i = 0, sz = ini->Dict.size(); i < sz; ++i, ++itr)
 		{
+			if (MapObjects::SectionKind(itr->first.GetString()) != MapObjects::Kind::Count) continue;
 			auto& section = snapshot.INI[itr->first];
 			for (const auto& [key, value] : itr->second.GetEntities())
 			{
@@ -5410,6 +4958,7 @@ namespace LuaFunctions
 				return;
 		}
 
+		MapObjects::FlushAll();
 		auto ini = &CMapData::Instance->INI;
 
 		RECT newSize = { 0,0,0,0 };
@@ -5443,6 +4992,12 @@ namespace LuaFunctions
 				ini->WriteString(pSection, key, value);
 			}
 		}
+        Logic::Active().Reload();
+		// Restore raw rows and both ordering schemes before FA2's LoadFromINI
+		// pass reconciles all seven pools against the new cell storage.
+		for (const auto* name : MapObjects::Sections)
+			snapshot.objectSections.RestoreSection(*ini, name);
+		snapshot.objectSections.RestoreOrder(*ini);
 		CMapDataExt::NewOverlay = snapshot.Overlay;
 		CMapDataExt::NewOverlayData = snapshot.OverlayData;
 
@@ -5502,12 +5057,10 @@ namespace LuaFunctions
 		{
 			FString wp;
 			wp.Format("%d", y);
-			auto pWP = CINIExt::CurrentDocument->GetString("Waypoints", wp, "-1");
-			auto second = atoi(pWP);
-			if (second >= 0)
+			if (const auto* point = MapObjects::Objects(MapObjects::Kind::Waypoint).Find(wp))
 			{
-				int y = second % 1000;
-				int x = second / 1000;
+				int y = point->Y;
+				int x = point->X;
 				if (CMapData::Instance->IsCoordInMap(x, y))
 				{
 					CMapDataExt::CellDataExt_FindCell.X = x;
@@ -5558,7 +5111,7 @@ namespace LuaFunctions
 
 		if (SUCCEEDED(hr))
 		{
-			hr = pDialog->Show(nullptr);
+			hr = DarkTheme::ShowNativeFileDialog(pDialog, nullptr);
 			if (SUCCEEDED(hr))
 			{
 				IShellItem* pItem = nullptr;
@@ -5599,7 +5152,7 @@ namespace LuaFunctions
 
 		if (SUCCEEDED(hr))
 		{
-			hr = pDialog->Show(nullptr);
+			hr = DarkTheme::ShowNativeFileDialog(pDialog, nullptr);
 			if (SUCCEEDED(hr))
 			{
 				IShellItem* pItem = nullptr;
@@ -5887,6 +5440,42 @@ namespace LuaFunctions
 		}
 
 		return sol::make_object(CLuaConsole::Lua, output);
+	}
+
+	static bool capture_ddraw_render_state(const std::string& path)
+	{
+		if (ExtConfigs::DirectXRendering || !CMapData::Instance->MapWidthPlusHeight ||
+			CIsoViewExt::RenderingMap || path.empty())
+			return false;
+
+		auto* map = &CMapData::Instance();
+		std::ofstream state{std::filesystem::path(STDHelpers::StringToWString(path))};
+		if (!state)
+			return false;
+		state << "FA2SP_RENDER_STATE 2 " << map->Size.Width << ' ' << map->Size.Height << '\n';
+		for (int x = 1; x < map->MapWidthPlusHeight; ++x)
+		{
+			for (int y = 1; y < map->MapWidthPlusHeight; ++y)
+			{
+				if (!map->IsCoordInMap(x, y))
+					continue;
+				const int index = map->GetCoordIndex(x, y);
+				const auto* cell = map->GetCellAt(index);
+				const auto tile = cell->TileIndex == 0xFFFF ? 0u :
+					static_cast<unsigned int>(cell->TileIndex) | (static_cast<unsigned int>(cell->TileIndexHiPart) << 16);
+				state << x << ',' << y << ',' << tile
+					<< ',' << static_cast<int>(cell->TileSubIndex) << ',' << static_cast<int>(cell->Height)
+					<< ',' << static_cast<int>(cell->Flag.AltIndex);
+				// Render-state v2 can represent only the top building per cell.
+				const auto* building = MapObjects::Objects(MapObjects::Kind::Building).At(cell->Structure);
+				for (unsigned i = 0; i < 8; ++i)
+					state << ',' << (building ? BuildingAnimation::FireIndex(building->BuildingSeed, i,
+						CLoadingExt::DamageFires.size()) : -1);
+				state << '\n';
+			}
+		}
+		state.close();
+		return static_cast<bool>(state);
 	}
 
 	static bool screenshot(const std::string& path)

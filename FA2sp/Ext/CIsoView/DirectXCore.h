@@ -10,6 +10,7 @@
 #include <string>
 #include <map>
 #include "Body.h"
+#include "OrderedQuadPass.h"
 #include "..\FA2sp\Helpers\FString.h"
 #include <glad/glad.h>
 
@@ -38,7 +39,7 @@ struct ImageDataView
 struct TextureIndex
 {
     const void *pData;
-    const BGRStruct color;
+    const RemapColor color;
 
     bool operator==(const TextureIndex &other) const;
 };
@@ -52,7 +53,7 @@ namespace std
         {
             size_t seed = 0;
             seed ^= hash<const void *>{}(k.pData) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-            seed ^= hash<int>{}(*reinterpret_cast<const int *>(&k.color)) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+            seed ^= hash<RemapColor>{}(k.color) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
             return seed;
         }
     };
@@ -164,7 +165,8 @@ struct InstanceData
     float depthZ, colorMulR, colorMulG, colorMulB;
     float colorMulA, mixR, mixG, mixB;
     float mixFactor;
-    float padding[3]; // 16-byte alignment
+    float textureSlot; // OpenGL stencil batches only
+    float padding[2];
 };
 
 class DirectXCore
@@ -193,6 +195,8 @@ public:
     void Cleanup();
     void ClearTextures();
     void ClearTileTextures();
+    unsigned TileTextureGeneration() const { return m_tileTextureGeneration; }
+    void ReportFirstTerrainPass();
     // Drops draw commands that have not been output yet, so they cannot be
     // rendered later by a pass with a different viewport/projection.
     void DiscardPendingDraws();
@@ -207,14 +211,14 @@ public:
     void RemoveTexturesFor(const void* pData);
     void OnResize(HWND hwnd);
 
-    TextureResource *LoadTexture(const ImageDataView &view, BGRStruct color = {0, 0, 0}, bool ignoreTransparent = false);
-    TextureResource *LoadTileTexture(CTileBlockClass *tileBlock, const ImageDataView &view);
+    TextureResource *LoadTexture(const ImageDataView &view, RemapColor color = {}, bool ignoreTransparent = false);
+    TextureResource *LoadTileTexture(CTileBlockClass *tileBlock, const Palette &palette);
     TextureResource *LoadIndexTexture(const ImageDataView &view);
     TextureResource *LoadBitmapTexture(FString_view name, CBitmap &bitmap,
                                        bool setColorKey = true, COLORREF color = RGB(255, 255, 255));
     void RemoveBitmapTexture(FString_view name);
 
-    TextureResource *GetTexture(void *pData, BGRStruct color = {0, 0, 0}) const;
+    TextureResource *GetTexture(void *pData, RemapColor color = {}) const;
     TextureResource *GetTileTexture(CTileBlockClass *tileBlock) const;
     TextureResource *GetBitmapTexture(FString_view name) const;
 
@@ -381,6 +385,10 @@ private:
     float m_globalOffsetX = 0.0f;
     float m_globalOffsetY = 0.0f;
     float m_renderScale = 1.0f;
+    // A new device must not reuse pointers cached on the same map.
+    inline static unsigned s_nextTileGeneration = 0;
+    unsigned m_tileTextureGeneration = ++s_nextTileGeneration;
+    bool m_reportTerrainPass = true;
     bool m_bInitialized = false;
     bool m_backgroundCacheValid = false;
 
@@ -404,11 +412,11 @@ private:
     ID3D11ShaderResourceView *m_pTrackedSRV = nullptr;
 
     // Instance batching support
-    int m_instanceVBCapacity = 0;
-    float m_vwCached = 0.0f;
-    float m_vhCached = 0.0f;
+    UINT m_instanceVBCapacity = 0;
     void SetDSStateTracked(ID3D11DepthStencilState *pDS, UINT stencilRef);
-    void FlushInstanceBatch(const std::vector<const DrawCommand *> &batch);
+    // Returns the consumed prefix so a failed upload can resume without replaying prior draws.
+    size_t DrawInstanceBatches(const std::vector<const DrawCommand *> &commands, float vw, float vh,
+                               bool stencil = false);
 
     // ====================================================================
     // OpenGL 3.3 backend members
@@ -420,6 +428,7 @@ private:
     // --- GL Shader Programs ---
     GLuint m_glProgMain = 0;         // Main VS+PS (texture drawing)
     GLuint m_glProgInstanced = 0;    // Instanced VS + Main PS
+    GLuint m_glProgStencil = 0;      // Ordered multi-texture instancing
     GLuint m_glProgEffect = 0;       // Index texture - factor
     GLuint m_glProgComposite = 0;    // screen x factor composite
     GLuint m_glProgFinal = 0;        // Offscreen - backbuffer blit
@@ -439,7 +448,9 @@ private:
     GLuint m_glVBOFullscreen = 0;
     GLuint m_glVBOInstance = 0; // Per-instance data
     GLuint m_glVBOLine = 0;
-    int m_glInstanceVBCapacity = 0;
+    size_t m_glInstanceVBCapacity = 0;
+    std::vector<InstanceData> m_glInstanceData;
+    std::vector<OrderedQuadPass::TextureBatch> m_glStencilBatches;
     int m_glLineVBCapacity = 0;
 
     // --- GL Framebuffers ---
@@ -498,7 +509,8 @@ private:
     void GL_RenderScreenSpaceContent();
     void GL_DarkenOffscreen(float brightness);
     void GL_FlushLineBatch(bool bScreenSpace, GLuint overrideProgram = 0, bool bOverlay = false);
-    void GL_FlushInstanceBatch(const std::vector<const DrawCommand *> &batch);
+    bool GL_DrawStencilBatches(GLenum comparison);
+    void GL_DrawInstanceBatches(const std::vector<const DrawCommand *> &commands, float vw, float vh);
 
     // GL state-tracking helpers (avoid redundant GL calls)
     void GL_BindTexture0(GLuint tex);

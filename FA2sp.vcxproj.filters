@@ -45,9 +45,19 @@
     <ClInclude Include="FA2sp\Ext\CFinalSunDlg\Body.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="FA2sp\Ext\CFinalSunDlg\Taskbar.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="FA2sp\Helpers\Translations.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="FA2sp\LogicObjects\GameTypes.h" />
+    <ClInclude Include="FA2sp\LogicObjects\Store.h" />
+    <ClInclude Include="FA2sp\LogicObjects\References.h" />
+    <ClInclude Include="FA2sp\MapObjects\ObjectStore.h" />
+    <ClInclude Include="FA2sp\MapObjects\ObjectIni.h" />
+    <ClInclude Include="FA2sp\MapObjects\Host.h" />
+    <ClInclude Include="FA2sp\MapObjects\CellLayers.h" />
     <ClInclude Include="FA2sp\Helpers\CINIOrderTracker.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -84,6 +94,9 @@
     <ClInclude Include="FA2sp\MapGen\CMapGenBridge.h">
       <Filter>MapGenerator</Filter>
     </ClInclude>
+    <ClInclude Include="FA2sp\MapGen\CMapGenPatch.h">
+      <Filter>MapGenerator</Filter>
+    </ClInclude>
     <ClInclude Include="FA2sp\Helpers\Templates.hpp">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -102,7 +115,25 @@
     <ClInclude Include="FA2sp\Ext\CLoading\Body.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="FA2sp\Ext\CLoading\AssetLookup.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Ext\CLoading\BuildingAnimation.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Ext\CLoading\BuildingAnimationData.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Miscs\MapLighting.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Miscs\SHPFrame.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="FA2sp\Miscs\Palettes.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Miscs\RemapColor.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="FA2sp\Miscs\AudioBagSound.h">
@@ -148,6 +179,15 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="FA2sp\Ext\CMapData\Body.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Ext\CMapData\MapFormat.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Ext\CMapData\IndexedCellStore.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Ext\CMapData\MinimapObjects.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="FA2sp\Ext\CFinalSunApp\Body.h">
@@ -225,6 +265,18 @@
     <ClInclude Include="FA2sp\ExtraWindow\CNewTeamTypes\CNewTeamTypes.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="FA2sp\ExtraWindow\CNewTeamTypes\TeamPanel.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <None Include="FA2sp\ExtraWindow\CNewTeamTypes\TeamControls.rc2">
+      <Filter>头文件</Filter>
+    </None>
+    <ClInclude Include="FA2sp\LogicObjects\TeamLinks.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\ExtraWindow\EditorWindow.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="FA2sp\ExtraWindow\CNewScript\CNewScript.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -250,6 +302,9 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="FA2sp\ExtraWindow\Common.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\ExtraWindow\LogicRowList.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="FA2sp\ExtraWindow\CNewComboUInputDlg\CNewComboUInputDlg.h">
@@ -279,6 +334,9 @@
     <ClInclude Include="FA2sp\ExtraWindow\CLuaConsole\CLuaConsole.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="FA2sp\ExtraWindow\CLuaConsole\LuaBrush.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="FA2sp\ExtraWindow\CLuaDialog\CLuaDialog.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -297,13 +355,48 @@
     <ClInclude Include="FA2sp\ExtraWindow\CFA2spOptions\CFA2spOptions.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="FA2sp\Miscs\ClipboardRows.h" />
+    <ClInclude Include="FA2sp\Miscs\ClipboardUnits.h" />
     <ClInclude Include="FA2sp\Miscs\CopyPaste.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="FA2sp\Helpers\FString.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="FA2sp\Helpers\MapLabelLookup.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Helpers\IndexedIniEntries.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Helpers\ReferenceParameters.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Helpers\ReferenceIndex.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Helpers\IniOutput.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="FA2sp\ExtraWindow\CNewEasterEgg\CNewEasterEgg.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\ExtraWindow\CNewEasterEgg\Gomoku.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\ExtraWindow\CNewEasterEgg\Xiangqi.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\ExtraWindow\CNewEasterEgg\BoardSearch.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\ExtraWindow\CNewEasterEgg\BoardStyle.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\ExtraWindow\CNewEasterEgg\ComputerTurn.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\ExtraWindow\CNewEasterEgg\Chess.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="FA2sp\Ext\CCredits\Body.h">
@@ -327,7 +420,16 @@
     <ClInclude Include="FA2sp\Ext\COptions\Body.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="FA2sp\Miscs\UserScripts.h">
+    <ClInclude Include="FA2sp\FScript\Interpreter.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\FScript\EditorHost.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\ExtraWindow\CFScriptConsole\CFScriptConsole.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\FScript\Commands.inc">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="FA2sp\ExtraWindow\CBatchTrigger\CBatchTrigger.h">
@@ -352,6 +454,18 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="FA2sp\Ext\CIsoView\DirectXCore.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Ext\CIsoView\OrderedQuadPass.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Ext\CIsoView\BaseTilePixels.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Ext\CIsoView\RenderPreparation.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Ext\CIsoView\SoftwareShadow.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="FA2sp\ExtraWindow\CNewTag\CNewTag.h">
@@ -388,6 +502,15 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="FA2sp\Ext\CMapData\HeightGenerator.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Ext\CTileSetBrowserView\Body.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FA2sp\Ext\CTileSetBrowserFrame\TabPages\MapObjectList.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="MapGenerator\MapGenerator\MapGenDiag.h">
       <Filter>头文件</Filter>
     </ClInclude>
   </ItemGroup>
@@ -461,10 +584,16 @@
     <ClCompile Include="FA2sp\MapGen\CMapGenBridge.cpp">
       <Filter>MapGenerator</Filter>
     </ClCompile>
+    <ClCompile Include="FA2sp\MapGen\CMapGenPatch.cpp">
+      <Filter>MapGenerator</Filter>
+    </ClCompile>
     <ClCompile Include="MapGenerator\MapGenerator\MapGenCleanup.cpp">
       <Filter>MapGenerator</Filter>
     </ClCompile>
     <ClCompile Include="MapGenerator\MapGenerator\MapGenDone.cpp">
+      <Filter>MapGenerator</Filter>
+    </ClCompile>
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenPipeline.cpp">
       <Filter>MapGenerator</Filter>
     </ClCompile>
     <ClCompile Include="MapGenerator\MapGenerator\MapGenHills.cpp">
@@ -497,6 +626,9 @@
     <ClCompile Include="MapGenerator\MapGenerator\MapGenTech.cpp">
       <Filter>MapGenerator</Filter>
     </ClCompile>
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenTerrainShape.cpp">
+      <Filter>MapGenerator</Filter>
+    </ClCompile>
     <ClCompile Include="MapGenerator\MapGenerator\MapGenTiberium.cpp">
       <Filter>MapGenerator</Filter>
     </ClCompile>
@@ -521,6 +653,12 @@
     <ClCompile Include="FA2sp\Ext\CLoading\Body.LoadObjects.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="FA2sp\Ext\CLoading\AssetLookup.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="FA2sp\Ext\CLoading\BuildingAnimation.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="FA2sp\Miscs\AudioBagSound.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
@@ -534,6 +672,9 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="FA2sp\Ext\CFinalSunDlg\Hooks.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="FA2sp\Ext\CFinalSunDlg\Taskbar.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="FA2sp\Ext\CHouses\Body.cpp">
@@ -591,6 +732,9 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="FA2sp\Ext\CMapData\Body.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="FA2sp\Ext\CMapData\TerrainHistory.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="FA2sp\Ext\CMapData\Hooks.cpp">
@@ -695,7 +839,18 @@
     <ClCompile Include="FA2sp\Helpers\InstructionSet.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="FA2sp\LogicObjects\Codec.cpp" />
+    <ClCompile Include="FA2sp\LogicObjects\Store.cpp" />
+    <ClCompile Include="FA2sp\LogicObjects\Document.cpp" />
+    <ClCompile Include="FA2sp\LogicObjects\LogicHost.cpp" />
+    <ClInclude Include="FA2sp\LogicObjects\LogicHost.h" />
+    <ClCompile Include="FA2sp\MapObjects\ObjectStore.cpp" />
+    <ClCompile Include="FA2sp\MapObjects\ObjectIni.cpp" />
+    <ClCompile Include="FA2sp\MapObjects\Host.cpp" />
     <ClCompile Include="FA2sp\Helpers\CINIOrderTracker.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="FA2sp\Helpers\ReferenceIndex.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="FA2sp\Helpers\STDHelpers.cpp">
@@ -776,7 +931,22 @@
     <ClCompile Include="FA2sp\Miscs\Hooks.Bitmap2MapConverter.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="FA2sp\Miscs\Hooks.UserScripts.cpp">
+    <ClCompile Include="FA2sp\FScript\Compiler.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="FA2sp\FScript\Interpreter.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="FA2sp\FScript\EditorHost.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="FA2sp\ExtraWindow\CFScriptConsole\CFScriptConsole.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="FA2sp\FScript\ObjectCommands.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="FA2sp\FScript\TileCommands.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="FA2sp\ExtraWindow\CNewComboUInputDlg\CNewComboUInputDlg.cpp">
@@ -846,6 +1016,9 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="FA2sp\ExtraWindow\CNewEasterEgg\CNewEasterEgg.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="FA2sp\ExtraWindow\CNewEasterEgg\InternationalChess.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="FA2sp\Ext\CCredits\Body.cpp">
@@ -971,6 +1144,36 @@
     <ClCompile Include="FA2sp\Ext\CMapData\HeightGenerator.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="FA2sp\Ext\CTileSetBrowserView\Body.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="FA2sp\Ext\CTileSetBrowserFrame\TabPages\MapObjectList.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenOrganicHills.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenIslandLayout.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenConnectionAudit.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenRoads.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenHighways.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenWoodBridges.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenWaterCliffs.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenCoastalCliffs.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="FA2sp\FA2sp.rc">
@@ -1043,6 +1246,9 @@
       <Filter>资源文件</Filter>
     </ResourceCompile>
     <ResourceCompile Include="FA2sp\ExtraWindow\CNewTeamTypes\CNewTeamTypes.rc">
+      <Filter>资源文件</Filter>
+    </ResourceCompile>
+    <ResourceCompile Include="FA2sp\ExtraWindow\CNewTeamTypes\CCombinedTeamEditor.rc">
       <Filter>资源文件</Filter>
     </ResourceCompile>
     <ResourceCompile Include="FA2sp\ExtraWindow\CNewScript\CNewScript.rc">
@@ -1187,6 +1393,9 @@
       <Filter>资源文件</Filter>
     </ResourceCompile>
     <ResourceCompile Include="FA2sp\ExtraWindow\CNewPropertyUnit\CNewPropertyUnit.rc">
+      <Filter>资源文件</Filter>
+    </ResourceCompile>
+    <ResourceCompile Include="FA2sp\UI\CCreateWaypoint.rc">
       <Filter>资源文件</Filter>
     </ResourceCompile>
   </ItemGroup>

@@ -2,8 +2,10 @@
 #include "../../Helpers/WinVer.h"
 #include "../../Helpers/Translations.h"
 #include "../../Helpers/TheaterHelpers.h"
+#include "../../Miscs/DialogStyle.h"
 #include "../CMapData/Body.h"
 #include "Body.h"
+#include "Taskbar.h"
 #include "../CFinalSunApp/Body.h"
 
 static std::map<HWND, WNDPROC> g_OriginalProcs;
@@ -341,6 +343,7 @@ HWND CreateToolbarFromResource(HWND hWndParent, int resource, int bmpResource, s
     int btnWidth = targetIconSize + padding;
     int btnHeight = targetIconSize + padding;
     //SendMessage(hTb, TB_SETBUTTONSIZE, 0, MAKELPARAM(btnWidth, btnHeight));
+    DarkTheme::ApplyNativeControlTheme(hTb);
     SendMessage(hTb, TB_AUTOSIZE, 0, 0);
     InvalidateRect(hTb, NULL, TRUE);
 
@@ -603,6 +606,15 @@ void CFinalSunDlgExt::InitToolbar()
 
 DEFINE_HOOK(423FB8, CFinalSunDlg_OnInitDialog_ChangeToolBarStyles, 5)
 {
+    // Install taskbar properties before the loading sequence shows the dialog.
+    if (FA2sp::WinInfo.IsWindows7OrGreater())
+    {
+        const HRESULT hr = EditorTaskbar::Initialize(CFinalSunDlg::Instance->GetSafeHwnd(),
+            CFinalSunAppExt::LauncherName.c_str());
+        if (FAILED(hr))
+            Logger::Warn("Failed to initialize the taskbar icon (0x%08lX).\n", hr);
+    }
+
     if (!FA2sp::WinInfo.IsWindowsVistaOrGreater())
         return 0;
 

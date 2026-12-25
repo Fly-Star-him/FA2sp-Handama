@@ -19,6 +19,7 @@
 #include "../CNewScript/CNewScript.h"
 #include <numeric>
 #include "../../Helpers/Helper.h"
+#include "../../MapObjects/ObjectIni.h"
 
 HWND CNewINIEditor::m_hwnd;
 CFinalSunDlg* CNewINIEditor::m_parent;
@@ -55,6 +56,17 @@ WNDPROC CNewINIEditor::OriginalListBoxProc;
 UINT_PTR CNewINIEditor::m_changeDebounceTimer = 0;
 FString CNewINIEditor::CurrentSection;
 const UINT DEBOUNCE_MS = 250;
+
+namespace
+{
+    uint64_t displayedVersion = 0, displayedSections = 0, displayedDocument = 0;
+
+    uint64_t SectionVersion(const FString& name)
+    {
+        const auto kind = MapObjects::SectionKind(name);
+        return kind == MapObjects::Kind::Count ? Logic::Active().SectionVersion(name) : MapObjects::Objects(kind).Version();
+    }
+}
 
 TransparencyHelper CNewINIEditor::m_transparency;
 
@@ -156,27 +168,51 @@ void CNewINIEditor::InitializeImporter(HWND& hWnd)
 
 void CNewINIEditor::Update(HWND& hWnd)
 {
+    CommitPendingEdit();
     ShowWindow(m_hwnd, SW_SHOW);
     SetWindowPos(m_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-    int currentIndex = SendMessage(hSectionList, LB_GETCURSEL, NULL, NULL);
+    RefreshSections(true);
+}
+
+void CNewINIEditor::RefreshSections(bool reloadText)
+{
+    const auto prevSection = CurrentSection;
+    const auto& logic = Logic::Current();
+    displayedSections = logic.SectionListVersion();
+    displayedDocument = logic.Document();
 
     AllSections.clear();
-    while (SendMessage(hSectionList, LB_DELETESTRING, 0, NULL) != CB_ERR);
     auto itr = map.Dict.begin();
     for (size_t i = 0, sz = map.Dict.size(); i < sz; ++i, ++itr)
     {
         auto& sectionName = itr->first;
-        if (IsMapPack(sectionName)) continue;
+        if (IsMapPack(sectionName) || logic.RemovedSection(sectionName)) continue;
         if (ExtConfigs::INIEditor_IgnoreTeams && IsTeam(sectionName)) continue;
-        SendMessage(hSectionList, LB_ADDSTRING, 0, (LPARAM)(LPCSTR)sectionName.GetString());
         AllSections.push_back(sectionName);
     }
-    char buffer[512]{ 0 };
-    GetWindowText(hSearchText, buffer, 511);
-    if (strcmp(buffer, "") != 0)
-        OnEditchangeSearch();
+    // A first placement may create a section which has no INI node yet.
+    // Listing its name should not serialize this or any unrelated section.
+    for (auto& pool : MapObjects::Current())
+    {
+        if (!pool.Dirty() || !pool.Size()) continue;
+        const auto name = MapObjects::Section(pool.Type());
+        if (map.Dict.find(name) == map.Dict.end())
+            AllSections.insert(std::lower_bound(AllSections.begin(), AllSections.end(), FString(name)), name);
+    }
+    for (const auto& name : logic.Names())
+    {
+        if (ExtConfigs::INIEditor_IgnoreTeams && IsTeam(name)) continue;
+        if (map.Dict.find(name) == map.Dict.end())
+            AllSections.insert(std::lower_bound(AllSections.begin(), AllSections.end(), name), name);
+    }
+    OnEditchangeSearch();
+    const int selected = prevSection.empty() ? LB_ERR : FindLBTextCaseSensitive(hSectionList, prevSection);
+    // A new team can change the list without changing the current text.
+    // Keep Scintilla selection and undo state in that case.
+    if (reloadText || selected == LB_ERR || SectionVersion(prevSection) != displayedVersion)
+        OnSelchangeListbox(selected);
     else
-        OnSelchangeListbox(currentIndex);
+        SendMessage(hSectionList, LB_SETCURSEL, selected, 0);
 }
 
 void CNewINIEditor::CloseImporter(HWND& hWnd)
@@ -257,6 +293,19 @@ BOOL CALLBACK CNewINIEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
 
         return TRUE;
     }
+    case WM_ACTIVATE:
+        if (LOWORD(wParam) == WA_INACTIVE)
+            CommitPendingEdit();
+        else if (m_hwnd && hSectionList)
+        {
+            const auto& logic = Logic::Current();
+            const bool switched = displayedDocument != logic.Document();
+            if (switched || displayedSections != logic.SectionListVersion())
+                RefreshSections(switched);
+            else if (SectionVersion(CurrentSection) != displayedVersion)
+                OnSelchangeListbox();
+        }
+        break;
     case WM_GETMINMAXINFO: {
         if (!minSizeSet) {   
             int borderWidth = GetSystemMetrics(SM_CXBORDER);
@@ -319,6 +368,8 @@ BOOL CALLBACK CNewINIEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
         case Controls::ImportButton:
             if (CODE == BN_CLICKED)
             {           
+                CommitPendingEdit();
+                MapObjects::FlushAll();
                 CFinalSunDlg::Instance()->INIEditor.OnClickImportINI();
                 UpdateAllGameObject();
                 Update(hWnd);
@@ -352,7 +403,7 @@ BOOL CALLBACK CNewINIEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
     case WM_NOTIFY:
     {
         SCNotification* scn = (SCNotification*)lParam;
-        if (scn->nmhdr.hwndFrom == hINIEdit && scn->nmhdr.code == SCN_MODIFIED)
+        if (!autoEdit && scn->nmhdr.hwndFrom == hINIEdit && scn->nmhdr.code == SCN_MODIFIED)
         {
             if (scn->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT))
             {
@@ -373,9 +424,7 @@ BOOL CALLBACK CNewINIEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
 
         if (wParam == 1002)
         {
-            KillTimer(m_hwnd, 1002);
-            m_changeDebounceTimer = 0;
-            OnEditchangeINIEdit();
+            CommitPendingEdit();
 
             return 0;
         }
@@ -384,6 +433,7 @@ BOOL CALLBACK CNewINIEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
 
     case WM_CLOSE:
     {
+        CommitPendingEdit();
         CNewINIEditor::Close(hWnd);
         return TRUE;
     }
@@ -549,6 +599,7 @@ inline static void TrimFrontSemicolon(FString& line)
 
 void CNewINIEditor::OnClickImporterOK(HWND& hWnd)
 {
+    MapObjects::IniBatch edit;
     FString text = ExtraWindow::GetScintillaText(hImporterText);
 
     FString currentSection;
@@ -667,6 +718,7 @@ void CNewINIEditor::OnClickImporterOK(HWND& hWnd)
             frontComments += "\n";
     }
 
+    edit.Commit();
     for (auto& sec : touchedSections)
     {
         UpdateGameObject(sec);
@@ -701,6 +753,8 @@ void CNewINIEditor::OnClickNewSection()
     }
 
     map.AddSection(section);
+    if (CMapDataExt::LightingBuildingTypes.contains(section))
+        UpdateGameObject(section);
     Update(m_hwnd);
 
     int idx = FindLBTextCaseSensitive(hSectionList, section);
@@ -749,13 +803,18 @@ void CNewINIEditor::OnClickDelSection(HWND& hWnd)
     OnSelchangeListbox();
 }
 
+void CNewINIEditor::CommitPendingEdit()
+{
+    if (!m_changeDebounceTimer) return;
+    KillTimer(m_hwnd, m_changeDebounceTimer);
+    m_changeDebounceTimer = 0;
+    OnEditchangeINIEdit();
+}
+
 void CNewINIEditor::OnSelchangeListbox(int index)
 {
-    if (m_changeDebounceTimer)
-    {
-        KillTimer(m_hwnd, m_changeDebounceTimer);
-        OnEditchangeINIEdit();
-    }
+    CommitPendingEdit();
+    TempValueHolder<bool> loading(autoEdit, true);
     if (index >= 0)
     {
         SendMessage(hSectionList, LB_SETCURSEL, index, NULL);
@@ -765,6 +824,7 @@ void CNewINIEditor::OnSelchangeListbox(int index)
         SendMessage(hINIEdit, SCI_SETTEXT, 0, (LPARAM)(LPCSTR)"");
         ::SendMessage(hINIEdit, SCI_EMPTYUNDOBUFFER, 0, 0);
         CurrentSection.clear();
+        displayedVersion = 0;
         return;
     }
     int idx = SendMessage(hSectionList, LB_GETCURSEL, 0, NULL);
@@ -772,6 +832,7 @@ void CNewINIEditor::OnSelchangeListbox(int index)
     char section[512]{ 0 };
     SendMessage(hSectionList, LB_GETTEXT, idx, (LPARAM)section);
     CurrentSection = section;
+    displayedVersion = SectionVersion(CurrentSection);
     FString text;
     if (auto pSection = map.GetSection(CurrentSection))
     {
@@ -810,7 +871,6 @@ void CNewINIEditor::OnSelchangeListbox(int index)
             text += "\r\n";
         }
 
-        TempValueHolder<bool> tmp(autoEdit, true);
         ExtraWindow::SetScintillaText(hINIEdit, text);
     }
     else
@@ -934,19 +994,14 @@ void CNewINIEditor::SetupIniHighlight(HWND& hWnd)
 
 void CNewINIEditor::OnEditchangeINIEdit()
 {
-    if (autoEdit) return;
-    if (SendMessage(hSectionList, LB_GETCURSEL, NULL, NULL) < 0 || SendMessage(hSectionList, LB_GETCOUNT, NULL, NULL) <= 0)
-    {
-        SendMessage(hINIEdit, SCI_SETTEXT, 0, (LPARAM)(LPCSTR)"");
-        ::SendMessage(hINIEdit, SCI_EMPTYUNDOBUFFER, 0, 0);
-        return;
-    }
+    if (autoEdit || CurrentSection.empty()) return;
     FString text = ExtraWindow::GetScintillaText(hINIEdit);
 
     FString oldImage = map.GetString(CurrentSection, "Image");
     FString inlineComments;
     FString frontComments;
 
+    MapObjects::IniBatch edit;
     map.DeleteSection(CurrentSection);
 
     std::istringstream iss(text);
@@ -1013,6 +1068,8 @@ void CNewINIEditor::OnEditchangeINIEdit()
             frontComments += "\n";
     }
 
+    edit.Commit();
+    displayedVersion = SectionVersion(CurrentSection);
     UpdateGameObject(CurrentSection);
     Variables::RulesMap.ClearMap(CurrentSection);
 
@@ -1025,6 +1082,7 @@ void CNewINIEditor::OnEditchangeINIEdit()
 
 void CNewINIEditor::OnEditchangeSearch()
 {
+    CommitPendingEdit();
     char keyword[512]{ 0 };
     GetWindowText(hSearchText, keyword, 511);
 
@@ -1063,6 +1121,12 @@ int CNewINIEditor::FindLBTextCaseSensitive(HWND hwndCtl, const char* searchStrin
 
 void CNewINIEditor::UpdateGameObject(const char* lpSectionName)
 {
+    if (_stricmp(lpSectionName, "AudioVisual") == 0)
+    {
+        CMapDataExt::UpdateExtraLighting();
+        CFinalSunDlg::Instance->MyViewFrame.pIsoView->RedrawWindow(nullptr, nullptr, RDW_INVALIDATE);
+        return;
+    }
     if (CFinalSunDlgExt::CurrentLighting != 31000 && CMapDataExt::LightingBuildingTypes.contains(lpSectionName))
     {
         LightingSourceTint::CalculateMapLamps();
@@ -1084,29 +1148,11 @@ void CNewINIEditor::UpdateGameObject(const char* lpSectionName)
 	}
 
     if (!IsGameObject(lpSectionName) && !IsHouse(lpSectionName)) return;
-    if (strcmp(lpSectionName, "Structures") == 0) {
-        CMapDataExt::UpdateFieldStructureData_RedrawMinimap();
-    }
-    else if (strcmp(lpSectionName, "Terrain") == 0) {
-        CMapData::Instance->UpdateFieldTerrainData(false);
-    }
-    else if (strcmp(lpSectionName, "Waypoints") == 0) {
-         CMapData::Instance->UpdateFieldWaypointData(false);
+    if (strcmp(lpSectionName, "Basic") == 0) {
+        CMapDataExt::RedrawPlayerWaypoints();
     }
     else if (strcmp(lpSectionName, "Smudge") == 0) {
         CMapData::Instance->UpdateFieldSmudgeData(false);
-    }
-    else if (strcmp(lpSectionName, "Units") == 0) {
-        CMapDataExt::UpdateFieldUnitData_RedrawMinimap();
-    }
-    else if (strcmp(lpSectionName, "CellTags") == 0) {
-        CMapData::Instance->UpdateFieldCelltagData(false);
-    }
-    else if (strcmp(lpSectionName, "Aircraft") == 0) {
-        CMapDataExt::UpdateFieldAircraftData_RedrawMinimap();
-    }
-    else if (strcmp(lpSectionName, "Infantry") == 0) {
-        CMapDataExt::UpdateFieldInfantryData_RedrawMinimap();
     }
     else if (strcmp(lpSectionName, "Annotations") == 0) {
         CMapDataExt::UpdateAnnotation();
@@ -1126,14 +1172,11 @@ void CNewINIEditor::UpdateGameObject(const char* lpSectionName)
 
 void CNewINIEditor::UpdateAllGameObject()
 {
-    CMapDataExt::UpdateFieldStructureData_RedrawMinimap();
-    CMapDataExt::UpdateFieldUnitData_RedrawMinimap();
-    CMapDataExt::UpdateFieldAircraftData_RedrawMinimap();
-    CMapDataExt::UpdateFieldInfantryData_RedrawMinimap();
-    CMapData::Instance->UpdateFieldTerrainData(false);
-    CMapData::Instance->UpdateFieldWaypointData(false);
+    // LoadINIExt already projects the changed rows, including removals and
+    // newly occupied subcells. Keep all untouched slots and list rows intact.
+    // A change to Basic can also change how starting locations are displayed.
+    CMapDataExt::RedrawPlayerWaypoints();
     CMapData::Instance->UpdateFieldSmudgeData(false);
-    CMapData::Instance->UpdateFieldCelltagData(false);
     CMapData::Instance->UpdateFieldBasenodeData(false);
     CMapDataExt::UpdateAnnotation();
     CMapDataExt::UpdateGeometricAnnotation();
@@ -1182,26 +1225,9 @@ bool CNewINIEditor::IsHouse(const char* lpSectionName)
 
 bool CNewINIEditor::IsTeam(const char* lpSectionName)
 {
-    FString str(lpSectionName);
-
-    if (auto pSection = map.GetSection("TeamTypes")) {
-        for (auto& pair : pSection->GetEntities()) {
-            if (pair.second == lpSectionName)
-                return true;
-        }
-    }
-    if (auto pSection = map.GetSection("TaskForces")) {
-        for (auto& pair : pSection->GetEntities()) {
-            if (pair.second == lpSectionName)
-                return true;
-        }
-    }
-    if (auto pSection = map.GetSection("ScriptTypes")) {
-        for (auto& pair : pSection->GetEntities()) {
-            if (pair.second == lpSectionName)
-                return true;
-        }
-    }
+    const auto& store = Logic::Current();
+    for (auto kind : {Logic::Kind::Team, Logic::Kind::Script, Logic::Kind::TaskForce})
+        if (store.All(kind).contains(lpSectionName)) return true;
     return false;
 }
 
@@ -1212,6 +1238,15 @@ bool CNewINIEditor::OnEnterKeyDown(HWND& hWnd)
     else
         return false;
     return true;
+}
+
+// The native selective import dialog filters out terrain and all four
+// techno sections. Allow our sections only here, before the 4C8050 call
+// argument is pushed. Leave the host's map/pack/preview restrictions alone.
+DEFINE_HOOK(4514BB, CImportINI_ListMapObjectSections, 5)
+{
+    GET(const char*, name, EAX);
+    return name && MapObjects::SectionKind(name) != MapObjects::Kind::Count ? 0x4514CA : 0;
 }
 
 DEFINE_HOOK(40B826, OnClickImportINI, 5)

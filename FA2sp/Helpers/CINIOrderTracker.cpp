@@ -152,34 +152,24 @@ std::vector<SectionItem> CINIOrderTracker::GetSections(CINI* ini, bool preserveO
         return result;
     }
 
-    std::unordered_set<ppmfc::CString> emitted;
-    emitted.reserve(ini->Dict.size());
-
-    // Pass 1: emit tracked sections in queued order that still exist in Dict
-    const auto* pSectionOrder = GetSectionOrder(ini);
-    if (pSectionOrder)
-    {
-        for (const auto& secName : *pSectionOrder)
+    // The order list already has an exact membership index. Stale names
+    // are harmless, so count live hits before looking for untracked nodes.
+    const auto* order = GetSectionOrder(ini);
+    if (order)
+        for (const auto& name : *order)
         {
-            auto it = ini->Dict.find(secName);
+            auto it = ini->Dict.find(name);
             if (it != ini->Dict.end())
-            {
-                result.push_back({ it->first, &it->second });
-                emitted.insert(it->first);
-            }
+                result.push_back({it->first, &it->second});
         }
-    }
 
-    // Pass 2: emit untracked sections in Dict order and record them into tracker
-    for (auto& pair : ini->Dict)
-    {
-        if (emitted.find(pair.first) == emitted.end())
-        {
-            RecordSection(ini, pair.first);
-            result.push_back({ pair.first, &pair.second });
-            emitted.insert(pair.first);
-        }
-    }
+    if (result.size() != ini->Dict.size())
+        for (auto& pair : ini->Dict)
+            if (!order || !order->Contains(pair.first))
+            {
+                RecordSection(ini, pair.first);
+                result.push_back({pair.first, &pair.second});
+            }
 
     return result;
 }
@@ -220,89 +210,54 @@ std::vector<KeyValueItem> CINIOrderTracker::GetEntries(CINI* ini, const ppmfc::C
         return result;
     }
 
-    std::unordered_set<ppmfc::CString> emitted;
-    emitted.reserve(entities.size());
-
-    // Pass 1: emit tracked keys in queued order that still exist in entities
-    const auto* pKeyOrder = GetKeyOrder(ini, sectionName);
-    if (pKeyOrder)
-    {
-        for (const auto& key : *pKeyOrder)
+    const auto* order = GetKeyOrder(ini, sectionName);
+    if (order)
+        for (const auto& key : *order)
         {
             auto it = entities.find(key);
             if (it != entities.end())
+                result.push_back({it->first, it->second});
+        }
+
+    if (result.size() != entities.size())
+        for (const auto& pair : entities)
+            if (!order || !order->Contains(pair.first))
             {
-                result.push_back({ it->first, it->second });
-                emitted.insert(it->first);
-            }
-        }
-    }
-
-    // Pass 2: emit untracked keys in entities order and record them into tracker
-    for (const auto& pair : entities)
-    {
-        if (emitted.find(pair.first) == emitted.end())
-        {
-            RecordKey(ini, sectionName, pair.first);
-            result.push_back({ pair.first, pair.second });
-            emitted.insert(pair.first);
-        }
-    }
-
-    // Pass 3: Adaptive sorting for numeric keys
-    // If the section contains numeric keys, sort them naturally among themselves
-    // while keeping non-numeric (text) keys in their original relative positions.
-    std::vector<size_t> numericIndices;
-    numericIndices.reserve(result.size());
-    for (size_t i = 0; i < result.size(); ++i)
-    {
-        if (IsNumericKey(result[i].Key))
-        {
-            numericIndices.push_back(i);
-        }
-    }
-
-    if (numericIndices.size() > 1)
-    {
-        bool isSorted = true;
-        for (size_t i = 1; i < numericIndices.size(); ++i)
-        {
-            if (!NumericKeyLess(result[numericIndices[i - 1]].Key, result[numericIndices[i]].Key))
-            {
-                isSorted = false;
-                break;
-            }
-        }
-
-        if (!isSorted)
-        {
-            std::vector<KeyValueItem> numericItems;
-            numericItems.reserve(numericIndices.size());
-            for (size_t idx : numericIndices)
-            {
-                numericItems.push_back(std::move(result[idx]));
+                RecordKey(ini, sectionName, pair.first);
+                result.push_back({pair.first, pair.second});
             }
 
-            std::stable_sort(numericItems.begin(), numericItems.end(), [](const KeyValueItem& a, const KeyValueItem& b) {
+    // Most sections have no numeric keys or are already ordered. Allocate
+    // sorting storage only after finding an actual inversion.
+    const ppmfc::CString* previous = nullptr;
+    for (const auto& item : result)
+    {
+        if (!IsNumericKey(item.Key))
+            continue;
+        if (previous && NumericKeyLess(item.Key, *previous))
+        {
+            std::vector<KeyValueItem> numeric;
+            std::vector<size_t> positions;
+            for (size_t i = 0; i < result.size(); ++i)
+                if (IsNumericKey(result[i].Key))
+                {
+                    positions.push_back(i);
+                    numeric.push_back(std::move(result[i]));
+                }
+            std::stable_sort(numeric.begin(), numeric.end(), [](const KeyValueItem& a, const KeyValueItem& b) {
                 return NumericKeyLess(a.Key, b.Key);
             });
-
-            for (size_t i = 0; i < numericIndices.size(); ++i)
+            for (size_t i = 0; i < positions.size(); ++i)
+                result[positions[i]] = std::move(numeric[i]);
+            if (auto* sorted = GetOrCreateKeyOrder(ini, sectionName))
             {
-                result[numericIndices[i]] = std::move(numericItems[i]);
+                sorted->Clear();
+                for (const auto& entry : result)
+                    sorted->Add(entry.Key);
             }
-
-            // Sync the adaptively sorted order back into tracker
-            auto* pOrder = GetOrCreateKeyOrder(ini, sectionName);
-            if (pOrder)
-            {
-                pOrder->Clear();
-                for (const auto& item : result)
-                {
-                    pOrder->Add(item.Key);
-                }
-            }
+            break;
         }
+        previous = &item.Key;
     }
 
     return result;
@@ -318,4 +273,74 @@ std::vector<ppmfc::CString> CINIOrderTracker::GetKeyNames(CINI* ini, const ppmfc
         keys.push_back(std::move(e.Key));
     }
     return keys;
+}
+
+void INISectionSnapshot::Record(CINI& ini, const ppmfc::CString& name)
+{
+    if (sections_.empty())
+        if (const auto* order = CINIOrderTracker::GetSectionOrder(&ini))
+            sectionOrder_.assign(order->begin(), order->end());
+
+    auto& saved = sections_[name];
+    saved = {};
+    if (auto* section = ini.GetSection(name))
+    {
+        saved.existed = true;
+        saved.entries.reserve(section->GetEntities().size());
+        for (const auto& [key, value] : section->GetEntities())
+            saved.entries.push_back({key, value});
+        saved.indices.reserve(section->GetIndices().size());
+        for (const auto& [key, index] : section->GetIndices())
+            saved.indices.emplace_back(key, static_cast<int>(index));
+    }
+    if (const auto* order = CINIOrderTracker::GetKeyOrder(&ini, name))
+        saved.keyOrder.assign(order->begin(), order->end());
+}
+
+bool INISectionSnapshot::RestoreSection(CINI& ini, const ppmfc::CString& name) const
+{
+    const auto saved = sections_.find(name);
+    if (saved == sections_.end())
+        return false;
+
+    ini.DeleteSection(name);
+    if (saved->second.existed)
+    {
+        auto* section = ini.AddSection(name);
+        for (const auto& entry : saved->second.entries)
+            ini.WriteString(section, entry.Key, entry.Value);
+        auto* indices = reinterpret_cast<FAINIIndicesMap*>(&section->GetIndices());
+        for (auto item : saved->second.indices)
+        {
+            std::pair<INIIndiceDict::iterator, bool> result;
+            indices->insert(&result, &item);
+        }
+    }
+    return true;
+}
+
+void INISectionSnapshot::RestoreOrder(CINI& ini) const
+{
+    if (sections_.empty())
+        return;
+
+    auto& order = g_iniOrderMap[&ini];
+    SequencedKeyList restored;
+    for (const auto& name : sectionOrder_)
+        restored.Add(name);
+    for (const auto& name : order.SectionOrder)
+        if (!sections_.contains(name))
+            restored.Add(name);
+    order.SectionOrder = std::move(restored);
+
+    for (const auto& [name, saved] : sections_)
+    {
+        order.KeyOrder.erase(name);
+        if (!saved.keyOrder.empty())
+        {
+            auto& keys = order.KeyOrder[name];
+            for (const auto& key : saved.keyOrder)
+                keys.Add(key);
+        }
+    }
 }

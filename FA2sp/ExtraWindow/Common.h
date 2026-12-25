@@ -2,7 +2,11 @@
 #include "FA2PP.h"
 #include "../Helpers/MultimapHelper.h"
 #include "../Miscs/Hooks.INI.h"
+#include "../LogicObjects/Store.h"
 #include <functional>
+#include <optional>
+#include <memory>
+#include <span>
 
 class FString;
 class CNewTrigger;
@@ -85,14 +89,34 @@ struct SubtextSegment
     char character = '\0';
 };
 
+struct LabelSortOrder
+{
+    bool byName = true;
+    bool descending = false;
+};
+
 struct VCBItemEntry
 {
-    FString text;
+    VCBItemEntry() = default;
+    explicit VCBItemEntry(FString text) : localText_(std::move(text)) {}
+
+    void Bind(const Logic::Ptr& source, bool dash)
+    {
+        object = source;
+        localText_ = dash ? source->ID + " - " + source->Name : FString{};
+    }
+    const FString& Text() const { return object && localText_.empty() ? object->DisplayName : localText_; }
+
+    std::shared_ptr<const Logic::Object> object;
     std::vector<SubtextSegment> subtextSegments;
     SortLabelKey key;
     COLORREF textColor = CLR_INVALID;
     COLORREF backgroundColor = CLR_INVALID;
     bool leftSideBackground = false;
+
+private:
+    // Standard object rows deliberately have no local copy of their label.
+    FString localText_;
 };
 
 enum class ParamType : int
@@ -169,17 +193,18 @@ public:
     static void LoadParam_Stringtables(VirtualComboBoxEx& vcb);
 
     // House and Tag loading for property dialogs (to be implemented by user)
-    static void LoadParams_Houses(VirtualComboBoxEx& vcb, bool multiOnly, bool countries, bool players);
+    static void LoadParams_Houses(VirtualComboBoxEx& vcb, bool multiOnly, bool countries, bool players,
+        const char* current = nullptr);
     static void LoadParams_Tags(VirtualComboBoxEx& vcb, bool addNone);
 
-    static void SortLabels(std::vector<FString>& labels);
-    static void SortLabels(std::vector<std::pair<FString, FString>>& labels, bool first = true);
-    static void SortTriggerLabels(std::vector<std::pair<FString, Trigger*>>& labels);
+    static std::optional<LabelSortOrder> ReadLabelSort(const char* key, const char* legacyKey);
+    static void WriteLabelSort(const char* key, LabelSortOrder order);
+    static std::optional<LabelSortOrder> ShowLabelSortMenu(HWND owner, POINT point, LabelSortOrder current);
     static void SortRawStrings(std::vector<FString>& labels);
-    static void SortRawStrings(std::vector<std::pair<FString, FString>>& labels, bool first = true);
+    static void SortRawStrings(std::vector<std::pair<FString, FString>>& labels, bool first = true, bool descending = false);
     static void SortRawStrings(std::vector<std::pair<std::string, std::string>>& labels, bool first = true);
-    static void SortTeams(HWND& hWnd, FString section, int& selectedIndex, FString id = "");
-    static void SortTeams(VirtualComboBoxEx& vcb, FString section, int& selectedIndex, FString id = "", bool clear = true);
+    static void LoadMapLabelChoices(VirtualComboBoxEx& vcb, const char* section, bool includeNone = false, bool dash = false);
+    static void SortTeams(VirtualComboBoxEx& vcb, FString section, int& selectedIndex, FString id = "");
     static bool IsLabelMatch(const char* target, const char* source, bool exactMatch = false);
     static FString GetCloneName(FString oriName);
     static void LoadFrom(MultimapHelper& mmh, FString loadfrom);
@@ -195,6 +220,7 @@ public:
     // Alt+X / Alt+C / Alt+V entry-list clipboard shortcuts.
     static bool IsEntryClipboardShortcut(WPARAM vk);      // WM_SYSKEYDOWN wParam
     static bool IsEntryClipboardShortcutChar(WPARAM ch);  // WM_SYSCHAR wParam
+    static WPARAM ShowEntryClipboardMenu(HWND hList, LPARAM clickPosition);
 
     static void RegisterDropTarget(HWND hWnd, DropType type, CNewTrigger* trigger = nullptr);
     static void UpdateDropTargetRect(HWND hWnd);
@@ -460,17 +486,30 @@ public:
         DropWidth_AutoMax
     };
 
-    void Attach(HWND hCombo, bool* sortType = nullptr, bool allowFreeText = true);
+    void Attach(HWND hCombo, bool allowFreeText = true);
+    void EnableSortMenu(const char* key, const char* legacyKey = nullptr);
     void SetAutoSearchRestriction(bool* restrict);
-    void SetSpecialKeysFirst();
     void Detach();
-    void CopyFrom(const VirtualComboBoxEx& other, 
-        const std::vector<FString>* addToFront = nullptr,
-        const std::vector<FString>* addToEnd = nullptr);
+    void CopyFrom(const VirtualComboBoxEx& other, std::optional<bool> includeSharedNone = std::nullopt);
+    void ShareItemsWithNone();
+    Logic::Handle ObjectAt(int index) const;
+    int FindObject(const FString& id) const;
+    void SelectReference(Logic::Handle source, Logic::Field field, const FString& fallback);
+    static void LogicChanged(const Logic::Changes& changes);
+    // Only primary selectors have an editor. Parameter controls just follow
+    // the shared model. Never re-enter the dialog originating an edit.
+    inline static HWND EditingWindow = nullptr;
+    void BindEditor(int& selected, std::function<void()> refresh)
+    {
+        m_editorIndex = &selected;
+        m_refreshEditor = std::move(refresh);
+    }
+    void SetShowSubtext(bool show) { m_showSubtext = show; }
 
     void AddString(const char* str, COLORREF textColor = CLR_INVALID, COLORREF backgroundColor = CLR_INVALID, bool leftSideBackground = false);
     void AddSubtextString(const char* text, const std::vector<SubtextSegment>& segments, COLORREF textColor = CLR_INVALID, COLORREF backgroundColor = CLR_INVALID);
     void AddStrings(const std::vector<FString>& ret, const char* oriText = nullptr);
+    void AddBatch(size_t count, const std::function<void()>& addItems);
     int InsertString(int index, const char* str, COLORREF textColor = CLR_INVALID, COLORREF backgroundColor = CLR_INVALID, bool leftSideBackground = false);
     int ReplaceString(int index, const char* str, COLORREF textColor = CLR_INVALID, COLORREF backgroundColor = CLR_INVALID, bool leftSideBackground = false);
     int ReplaceSubtext(int index, const std::vector<SubtextSegment>& segments);
@@ -503,7 +542,7 @@ public:
 
     void SetPreFilterCallback(std::function<void()> cb) { m_preFilterCallback = std::move(cb); }
 
-    void SortItems(int* pSelIndex = nullptr);
+    int GetAdjacentItemIndex(int index);
 
     static int m_itemHeight;
 	static std::map<HWND, VirtualComboBoxEx*> VirtualComboBoxExMap;
@@ -521,7 +560,15 @@ private:
     WNDPROC oldEditProc = nullptr;
     WNDPROC oldListProc = nullptr;
 
+    int* m_editorIndex = nullptr;
+    std::function<void()> m_refreshEditor;
+    struct SharedItems;
+    enum class DashIdSort : uint8_t { Unchecked, NoDashLabels, NumericIds, Unsortable };
+    friend class ExtraWindow;
+
     std::vector<VCBItemEntry> items;
+    std::shared_ptr<SharedItems> m_sharedItems;
+    int m_sharedOffset = 0;
     std::vector<int> filtered;
 
     int curSel = -1;
@@ -530,28 +577,46 @@ private:
     bool m_filterActive = false;
     bool m_programmaticDropdown = false;
     bool m_programmaticPostDropdown = false;
-    bool m_sortByLabelKey = false;
-    bool* m_sortType = nullptr;
-    bool m_nextDropSort = false;
+    std::string m_sortKey;
+    std::optional<LabelSortOrder> m_sortOrder;
+    DashIdSort m_dashIdSort = DashIdSort::Unchecked;
+    FString m_filterText;
+    bool m_listDirty = true;
+    bool m_nativeListDirty = true;
+    bool m_sortMenuOpen = false;
+    bool m_showSubtext = true;
     bool m_allowFreeText = false;
     bool* m_allowFilter = nullptr;
     bool m_needFixSelection = false;
     bool m_inFixSelection = false;
     int m_fixTopIndex = -1;
     bool m_EnterKeyPressed = false;
-    bool m_SpecialKeysFirst = false;
 
     std::function<void()> m_preFilterCallback;
 
     DropWidthMode m_dropWidthMode = DropWidth_AutoMax;
     int m_cachedMaxWidth = 0;
+    bool m_deferringDropWidth = false;
     HBRUSH m_hCurBrush = nullptr;
     HFONT m_hGlyphFont = nullptr;
 
 private:
     void Filter(const char* text);
-    void EnsureFilteredAll();
+    bool CanDeferList() const;
+    void RebuildRows();
+    void RefreshList(bool requireNative = true);
+    std::span<const VCBItemEntry> Items() const;
+    std::span<VCBItemEntry> MutableItems();
+    void UseSharedItems(std::shared_ptr<SharedItems> shared, int offset, int maxWidth = 0);
+    void EnsureOwnedItems();
+    DashIdSort GetDashIdSort();
+    LabelSortOrder EffectiveSortOrder(DashIdSort mode) const;
+    void InvalidateSharedOrder();
+    void UpdateItemAppearance(int index, const FString* previousText);
+    void UpdateSelectionAfterDeletion(int index);
+    int FindVisibleRow(int itemIndex) const;
     void SyncListCount();
+    void ShowSortMenu(POINT point);
     int CalcMaxItemWidth();
     int CalcItemWidth(int index);
     void UpdateDropWidth();

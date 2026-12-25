@@ -1,9 +1,13 @@
 #include "Hooks.INI.h"
+#include "../MapObjects/ObjectIni.h"
+#include "../LogicObjects/Store.h"
 #include "../Ext/CMapData/Body.h"
 #include "../Ext/CLoading/Body.h"
 #include "../Helpers/Helper.h"
 #include "../Helpers/TheaterHelpers.h"
 #include "../Helpers/CINIOrderTracker.h"
+#include "../Helpers/IniOutput.h"
+#include "../Helpers/IndexedIniEntries.h"
 
 using std::map;
 using std::vector;
@@ -73,87 +77,273 @@ bool CINIExt::GetKeepSectionSorting()
     return bKeepSectionSortingEnabled;
 }
 
+namespace
+{
+    ppmfc::CString SectionName(CINI& ini, INISection* section)
+    {
+        // A host may reuse a section's address. Validate the name against
+        // this dictionary before avoiding another full reverse lookup.
+        static thread_local std::string lastName;
+        if (!lastName.empty() && ini.GetSection(lastName.c_str()) == section)
+            return lastName.c_str();
+        for (const auto& pair : ini.Dict)
+            if (&pair.second == section)
+            {
+                lastName = pair.first.GetString();
+                return pair.first;
+            }
+        return {};
+    }
+
+    void RecordSourceIndex(INISection* section, const ppmfc::CString& key)
+    {
+        // The host retains indices of deleted keys. Counting live entities
+        // would reuse an index and hide a different row in get_ordered_values.
+        auto& indices = section->GetIndices();
+        std::pair<ppmfc::CString, int> ins(key, static_cast<int>(indices.size()));
+        std::pair<INIIndiceDict::iterator, bool> ret;
+        reinterpret_cast<FAINIIndicesMap*>(&indices)->insert(&ret, &ins);
+    }
+
+    bool SetValue(CINI& ini, INISection* section, const ppmfc::CString& name,
+        const ppmfc::CString& key, const ppmfc::CString& value)
+    {
+        // InsertPair returns the existing node on duplicate keys. Assign its
+        // CString normally so the old string's reference is released.
+        auto [it, inserted] = ini.InsertPair(section->GetEntities(), key, value);
+        if (!inserted)
+            it->second = value;
+        else if (&ini == &CINIExt::CurrentDocument && (MapObjects::SectionKind(name.GetString()) != MapObjects::Kind::Count ||
+            Logic::Active().Manages(name)))
+            RecordSourceIndex(section, key);
+        return !inserted;
+    }
+}
+
+INISection* CINIExt::GetSection(ppmfc::CString name)
+{
+    MapObjects::BeforeAccess(this, name);
+    return CINI::GetSection(name);
+}
+
+bool CINIExt::SectionExists(ppmfc::CString name)
+{
+    MapObjects::BeforeAccess(this, name);
+    return CINI::SectionExists(name);
+}
+
+int CINIExt::GetKeyCount(ppmfc::CString name)
+{
+    MapObjects::BeforeAccess(this, name);
+    return CINI::GetKeyCount(name);
+}
+
+bool CINIExt::KeyExists(ppmfc::CString name, ppmfc::CString key)
+{
+    MapObjects::BeforeAccess(this, name);
+    return CINI::KeyExists(name, key);
+}
+
+ppmfc::CString CINIExt::GetKeyAt(ppmfc::CString name, int index)
+{
+    MapObjects::BeforeAccess(this, name);
+    return CINI::GetKeyAt(name, index);
+}
+
+ppmfc::CString CINIExt::GetValueAt(ppmfc::CString name, int index)
+{
+    MapObjects::BeforeAccess(this, name);
+    return CINI::GetValueAt(name, index);
+}
+
+ppmfc::CString CINIExt::GetStringAt(ppmfc::CString name, unsigned index, ppmfc::CString fallback)
+{
+    MapObjects::BeforeAccess(this, name);
+    return CINI::GetStringAt(name, index, fallback);
+}
+
+ppmfc::CString* CINIExt::TryGetString(ppmfc::CString name, ppmfc::CString key)
+{
+    MapObjects::BeforeAccess(this, name);
+    return CINI::TryGetString(name, key);
+}
+
+ppmfc::CString* CINIExt::TryGetString(INISection* section, ppmfc::CString key)
+{
+    if (!MapObjects::BeforeAccess(this, section)) return nullptr;
+    return CINI::TryGetString(section, key);
+}
+
+ppmfc::CString CINIExt::GetString(ppmfc::CString name, ppmfc::CString key, ppmfc::CString fallback)
+{
+    MapObjects::BeforeAccess(this, name);
+    return CINI::GetString(name, key, fallback);
+}
+
+ppmfc::CString CINIExt::GetString(INISection* section, ppmfc::CString key, ppmfc::CString fallback)
+{
+    if (!MapObjects::BeforeAccess(this, section)) return fallback;
+    return CINI::GetString(section, key, fallback);
+}
+
+int CINIExt::GetInteger(ppmfc::CString name, ppmfc::CString key, int fallback)
+{
+    MapObjects::BeforeAccess(this, name);
+    return CINI::GetInteger(name, key, fallback);
+}
+
+int CINIExt::GetInteger(INISection* section, ppmfc::CString key, int fallback)
+{
+    if (!MapObjects::BeforeAccess(this, section)) return fallback;
+    return CINI::GetInteger(section, key, fallback);
+}
+
+bool CINIExt::GetBool(ppmfc::CString name, ppmfc::CString key, bool fallback)
+{
+    MapObjects::BeforeAccess(this, name);
+    return CINI::GetBool(name, key, fallback);
+}
+
+bool CINIExt::GetBool(INISection* section, ppmfc::CString key, bool fallback)
+{
+    if (!MapObjects::BeforeAccess(this, section)) return fallback;
+    return CINI::GetBool(section, key, fallback);
+}
+
+float CINIExt::GetSingle(ppmfc::CString name, ppmfc::CString key, float fallback)
+{
+    MapObjects::BeforeAccess(this, name);
+    return CINI::GetSingle(name, key, fallback);
+}
+
+float CINIExt::GetSingle(INISection* section, ppmfc::CString key, float fallback)
+{
+    if (!MapObjects::BeforeAccess(this, section)) return fallback;
+    return CINI::GetSingle(section, key, fallback);
+}
+
+double CINIExt::GetDouble(ppmfc::CString name, ppmfc::CString key, double fallback)
+{
+    MapObjects::BeforeAccess(this, name);
+    return CINI::GetDouble(name, key, fallback);
+}
+
+double CINIExt::GetDouble(INISection* section, ppmfc::CString key, double fallback)
+{
+    if (!MapObjects::BeforeAccess(this, section)) return fallback;
+    return CINI::GetDouble(section, key, fallback);
+}
+
+CPoint CINIExt::GetPoint(ppmfc::CString name, ppmfc::CString key, CPoint fallback)
+{
+    MapObjects::BeforeAccess(this, name);
+    return CINI::GetPoint(name, key, fallback);
+}
+
+CPoint CINIExt::GetPoint(INISection* section, ppmfc::CString key, CPoint fallback)
+{
+    if (!MapObjects::BeforeAccess(this, section)) return fallback;
+    return CINI::GetPoint(section, key, fallback);
+}
+
+COLORREF CINIExt::GetColor(ppmfc::CString name, ppmfc::CString key, COLORREF fallback)
+{
+    MapObjects::BeforeAccess(this, name);
+    return CINI::GetColor(name, key, fallback);
+}
+
+COLORREF CINIExt::GetColor(INISection* section, ppmfc::CString key, COLORREF fallback)
+{
+    if (!MapObjects::BeforeAccess(this, section)) return fallback;
+    return CINI::GetColor(section, key, fallback);
+}
+
 bool CINIExt::WriteString(ppmfc::CString pSection, ppmfc::CString pKey, ppmfc::CString pValue)
 {
+    MapObjects::BeforeAccess(this, pSection);
     if (pSection.IsEmpty() || pKey.IsEmpty())
         return false;
 
-    FnRecordSection(this, pSection);
+    if (FnRecordKey != &CINIOrderTracker::RecordKey)
+        FnRecordSection(this, pSection);
     FnRecordKey(this, pSection, pKey);
-    return CINI::WriteString(pSection, pKey, pValue);
+    auto* section = CINI::GetSection(pSection);
+    if (!section)
+    {
+        INISection empty;
+        section = &InsertSection(pSection, &empty).first->second;
+    }
+    const bool replaced = SetValue(*this, section, pSection, pKey, pValue);
+    MapObjects::AfterAccess(this, pSection, pKey, pValue);
+    return replaced;
 }
 
 bool CINIExt::WriteString(INISection* pSection, ppmfc::CString pKey, ppmfc::CString pValue)
 {
     if (!pSection || pKey.IsEmpty())
         return false;
-
-    if (FnRecordKey != &NoOpRecordKey)
-    {
-        for (const auto& pair : Dict)
-        {
-            if (&pair.second == pSection)
-            {
-                FnRecordKey(this, pair.first, pKey);
-                break;
-            }
-        }
-    }
-    return CINI::WriteString(pSection, pKey, pValue);
+    const bool activeMap = this == &CurrentDocument;
+    const auto name = activeMap || FnRecordKey != &NoOpRecordKey ? SectionName(*this, pSection) : ppmfc::CString{};
+    // Synchronization can delete a retired [ID] body. Resolve the
+    // destination again by name before writing to the active map.
+    if (activeMap) return !name.IsEmpty() && WriteString(name, pKey, pValue);
+    if (!name.IsEmpty()) FnRecordKey(this, name, pKey);
+    return SetValue(*this, pSection, name, pKey, pValue);
 }
 
 bool CINIExt::DeleteKey(ppmfc::CString pSection, ppmfc::CString pKey)
 {
+    MapObjects::BeforeAccess(this, pSection);
     bool bDeleted = CINI::DeleteKey(pSection, pKey);
     if (bDeleted)
     {
         FnRemoveKey(this, pSection, pKey);
+        MapObjects::AfterAccess(this, pSection, pKey);
     }
     return bDeleted;
 }
 
 bool CINIExt::DeleteKey(INISection* pSection, ppmfc::CString pKey)
 {
-    if (!pSection || pKey.IsEmpty())
-        return false;
-
-    if (FnRemoveKey != &NoOpRemoveKey)
-    {
-        for (const auto& pair : Dict)
-        {
-            if (&pair.second == pSection)
-            {
-                FnRemoveKey(this, pair.first, pKey);
-                break;
-            }
-        }
-    }
-    return CINI::DeleteKey(pSection, pKey);
+    if (!pSection || pKey.IsEmpty()) return false;
+    const bool activeMap = this == &CurrentDocument;
+    const auto name = activeMap || FnRemoveKey != &NoOpRemoveKey ? SectionName(*this, pSection) : ppmfc::CString{};
+    if (activeMap) return !name.IsEmpty() && DeleteKey(name, pKey);
+    if (!CINI::DeleteKey(pSection, pKey)) return false;
+    if (!name.IsEmpty()) FnRemoveKey(this, name, pKey);
+    return true;
 }
 
 bool CINIExt::DeleteSection(ppmfc::CString pSection)
 {
+    MapObjects::BeforeAccess(this, pSection);
     bool bDeleted = CINI::DeleteSection(pSection);
     if (bDeleted)
     {
         FnRemoveSection(this, pSection);
+        MapObjects::AfterAccess(this, pSection);
     }
     return bDeleted;
 }
 
 INISection* CINIExt::AddSection(ppmfc::CString pSectionName)
 {
-    auto* pSection = CINI::AddSection(pSectionName);
-    if (pSection)
-    {
-        FnRecordSection(this, pSectionName);
-    }
-    return pSection;
+    if (GetSection(pSectionName))
+        return nullptr;
+    // InsertSection copies the section into the host dictionary.
+    INISection empty;
+    auto [it, inserted] = InsertSection(pSectionName, &empty);
+    if (!inserted)
+        return nullptr;
+    FnRecordSection(this, pSectionName);
+    return &it->second;
 }
 
 INISection* CINIExt::AddOrGetSection(ppmfc::CString pSectionName)
 {
-    auto* pSection = CINI::AddOrGetSection(pSectionName);
+    auto* pSection = GetSection(pSectionName);
+    if (!pSection)
+        return AddSection(pSectionName);
     FnRecordSection(this, pSectionName);
     return pSection;
 }
@@ -176,11 +366,54 @@ void CINIExt::Release()
 }
 
 using INIPair = std::pair<ppmfc::CString, ppmfc::CString>;
+
+namespace
+{
+    // Scoped to a single pass over one section. No dictionary pointers are
+    // retained across include merges, deletes, or subsequent loads.
+    struct ParsedSection
+    {
+        CINIExt* ini;
+        INISection* section = nullptr;
+        ppmfc::CString name;
+        SequencedKeyList* order = nullptr;
+
+        void Put(const ppmfc::CString& key, const ppmfc::CString& value)
+        {
+            auto& entities = section->GetEntities();
+            auto [it, inserted] = ini->InsertPair(entities, key, value);
+            if (!inserted)
+                it->second = value;
+
+            if (CINIExt::FnRecordKey == &CINIOrderTracker::RecordKey)
+            {
+                if (!order)
+                    order = CINIOrderTracker::GetOrCreateKeyOrder(ini, name);
+                if (order)
+                    order->Add(key);
+            }
+            else if (CINIExt::FnRecordKey != &NoOpRecordKey)
+                CINIExt::FnRecordKey(ini, name, key);
+
+            // Repeated keys replace the value but keep the first index.
+            RecordSourceIndex(section, key);
+            if (ini == &CINIExt::CurrentDocument) MapObjects::AfterAccess(ini, name, key, value);
+        }
+    };
+}
+
 void CINIExt::LoadINIExt(uint8_t* pFile, size_t fileSize, const char* lpSection,
     bool bClear, bool bTrimSpace, bool bAllowInclude, std::vector<INIPair>* parentIncludeInis)
 {
+    MapObjects::IniBatch edit;
+    MapObjects::BeforeDocument(this);
     if (bClear)
     {
+        if (this == &CurrentDocument)
+        {
+            for (const char* name : MapObjects::Sections) MapObjects::AfterAccess(this, name);
+            Logic::Active().ImportAll();
+        }
         CINIOrderTracker::Clear(this);
         auto itr = Dict.end();
         for (size_t i = 0, sz = Dict.size(); i < sz && itr != Dict.begin(); ++i) {
@@ -190,29 +423,23 @@ void CINIExt::LoadINIExt(uint8_t* pFile, size_t fileSize, const char* lpSection,
         }
     }
 
-    auto writeString = [this](INISection* pSection, const ppmfc::CString& sectionName, const FString& key, const FString& value)
-    {
-        std::pair<ppmfc::CString, ppmfc::CString> ins = std::make_pair(key, value);
-        std::pair<INIStringDict::iterator, bool> ret;
-        reinterpret_cast<FAINIEntriesMap*>(&pSection->GetEntities())->insert(&ret, &ins);
-        if (!ret.second)
-            new(&ret.first->second) ppmfc::CString(value);
-        FnRecordKey(this, sectionName, key);
-    };
-
     auto encoding = STDHelpers::GetFileEncoding(pFile, fileSize);
     CINIManager::GetInstance().SetProperty(this, encoding);
     bool loadAsUTF8 = ExtConfigs::UTF8Support_InferEncoding && encoding == UTF8 || encoding == UTF8_BOM;
-    FString content(reinterpret_cast<char*>(pFile), fileSize);
+    std::string_view input = pFile ? std::string_view(reinterpret_cast<const char*>(pFile), fileSize)
+                                   : std::string_view{};
+    FString converted;
     if (loadAsUTF8)
-        content.toANSI();
+    {
+        converted.assign(input);
+        converted.toANSI();
+        input = converted;
+    }
 
-    INISection* pCurrentSection = nullptr;
+    ParsedSection current{ this };
     FString CurrentSectionName;
     FString PendingComment;
 
-    size_t idx = 0;
-    const size_t len = content.length();
     static FMap<int> plusEuqal;
     static std::map<CINIExt*, FMap<std::vector<FString>>> InheritSections;
     static std::vector<FString> PhobosInheritSectionOrders;
@@ -226,10 +453,12 @@ void CINIExt::LoadINIExt(uint8_t* pFile, size_t fileSize, const char* lpSection,
     bool firstLine = true;
     bool keepComment = this == &CINIExt::CurrentDocument && ExtConfigs::SaveMap_KeepComments;
 
-    std::istringstream iss(content);
     FString line;
-    while (std::getline(iss, line))
+    while (!input.empty())
     {
+        const auto end = input.find('\n');
+        line.assign(input.substr(0, end));
+        input.remove_prefix(end == std::string_view::npos ? input.size() : end + 1);
         line.Trim();
         if (!line.empty())
         {
@@ -283,7 +512,7 @@ void CINIExt::LoadINIExt(uint8_t* pFile, size_t fileSize, const char* lpSection,
 
                 if (!CurrentSectionName.empty()) {
                     if (lpSection && CurrentSectionName != lpSection) {
-                        pCurrentSection = nullptr;
+                        current.section = nullptr;
                         continue;
                     }
                     else if (lpSection && CurrentSectionName == lpSection) {
@@ -295,20 +524,10 @@ void CINIExt::LoadINIExt(uint8_t* pFile, size_t fileSize, const char* lpSection,
 
                     // only read first repeated section in the main file
                     // for include files, all sections will be read
-                    if (bAllowInclude) {
-                        if (LoadedSections.find(CurrentSectionName) != LoadedSections.end()) {
-                            pCurrentSection = nullptr;
-                        }
-                        else {
-                            pCurrentSection = AddOrGetSection(CurrentSectionName);
-                            LoadedSections.insert(CurrentSectionName);
-                        }
-                    }
-                    else {
-                        pCurrentSection = AddOrGetSection(CurrentSectionName);
-                    }
-
-                    FnRecordSection(this, CurrentSectionName);
+                    current.name = CurrentSectionName;
+                    current.order = nullptr;
+                    current.section = bAllowInclude && !LoadedSections.insert(CurrentSectionName).second
+                        ? nullptr : AddOrGetSection(current.name);
 
                     if (keepComment) {
                         PendingComment.Trim();
@@ -326,28 +545,19 @@ void CINIExt::LoadINIExt(uint8_t* pFile, size_t fileSize, const char* lpSection,
             }
 
             // -------------------  Key=Value -------------------
-            if (pCurrentSection) {
+            if (current.section) {
                 FString inlineComment;
-                if (keepComment) {
-                    size_t commentPos = line.find(';');
-                    if (commentPos != FString::npos) {
-                        inlineComment = line.substr(commentPos + 1);
-                        inlineComment.Trim();
-                        line = line.substr(0, commentPos);
-                    }
+                if (const auto comment = line.find(';'); comment != FString::npos) {
+                    if (keepComment)
+                        inlineComment.assign(line, comment + 1);
+                    line.resize(comment);
+                    if (keepComment)
+                        line.TrimRight();
                 }
-
-                FString::TrimSemicolon(line);
-                size_t eqPos = line.find('=');
+                const auto eqPos = line.find('=');
                 if (eqPos == FString::npos) continue;
-
-                FString key = line.substr(0, eqPos);
-                FString value = line.substr(eqPos + 1);
-
-                int semicolon = value.Find(';');
-                if (semicolon > 0) {
-                    value = value.Mid(0, semicolon);
-                }
+                FString key(std::string_view(line).substr(0, eqPos));
+                FString value(std::string_view(line).substr(eqPos + 1));
 
                 if (bTrimSpace) {
                     key.Trim();
@@ -361,15 +571,14 @@ void CINIExt::LoadINIExt(uint8_t* pFile, size_t fileSize, const char* lpSection,
                             auto& index = plusEuqal[CurrentSectionName];
                             key.Format("FA2sp%u", index);
                             ++index;
-                            if (pCurrentSection->GetEntities().find(key) == pCurrentSection->GetEntities().end())
+                            if (current.section->GetEntities().find(key) == current.section->GetEntities().end())
                                 break;
                         }
                     }
                 }
 
                 if (!key.empty()) {
-                    size_t currentIndex = pCurrentSection->GetEntities().size();
-                    writeString(pCurrentSection, CurrentSectionName, key, value);
+                    current.Put(key, value);
 
                     if (keepComment) {
                         PendingComment.Trim();
@@ -382,11 +591,6 @@ void CINIExt::LoadINIExt(uint8_t* pFile, size_t fileSize, const char* lpSection,
                             CMapDataExt::MapInlineComments[CurrentSectionName][key] = inlineComment;
                         }
                     }
-
-                    std::pair<ppmfc::CString, int> ins =
-                        std::make_pair((ppmfc::CString)key, (int)currentIndex);
-                    std::pair<INIIndiceDict::iterator, bool> ret;
-                    reinterpret_cast<FAINIIndicesMap*>(&pCurrentSection->GetIndices())->insert(&ret, &ins);
 
                     if (ExtConfigs::AllowInherits && ExtConfigs::InheritType && !IsLoadingFAini
                         && key == "$Inherits")
@@ -418,6 +622,7 @@ void CINIExt::LoadINIExt(uint8_t* pFile, size_t fileSize, const char* lpSection,
                 const auto& pairs = itr->second;
                 for (const auto& [main, inherits] : pairs) {
                     auto pSectionA = GetSection(main);
+                    ParsedSection target{ this, pSectionA, main };
                     auto pSectionA_New = ini->GetSection(main);
                     for (const auto& inherit : inherits) {
                         auto pSectionB = GetSection(inherit);
@@ -429,14 +634,7 @@ void CINIExt::LoadINIExt(uint8_t* pFile, size_t fileSize, const char* lpSection,
                                     != pSectionA_New->GetEntities().end())
                                     continue;
 
-                                size_t currentIndex = pSectionA->GetEntities().size();
-
-                                writeString(pSectionA, main, key, value);
-
-                                std::pair<ppmfc::CString, int> ins =
-                                    std::make_pair((ppmfc::CString)key, (int)currentIndex);
-                                std::pair<INIIndiceDict::iterator, bool> ret;
-                                reinterpret_cast<FAINIIndicesMap*>(&pSectionA->GetIndices())->insert(&ret, &ins);
+                                target.Put(key, value);
                             }
                         }
                     }            
@@ -464,9 +662,9 @@ void CINIExt::LoadINIExt(uint8_t* pFile, size_t fileSize, const char* lpSection,
             }
             else
             {
-                for (auto& [index, key] : ParseIndiciesData(includeSection)) {
-                    currentIncludeInis.emplace_back(key, pIncludeSection->GetString(key));
-                }
+                VisitIndexedIniEntries(*pIncludeSection, [&](const auto& key, const auto& value) {
+                    currentIncludeInis.emplace_back(key, value);
+                });
             }
 
             while (!currentIncludeInis.empty()) {
@@ -484,7 +682,7 @@ void CINIExt::LoadINIExt(uint8_t* pFile, size_t fileSize, const char* lpSection,
                             auto pLoading = CLoadingExt::GetExtension();
                             CINIExt ini;
 
-                            if (auto pBuffer = static_cast<byte*>(pLoading->ReadWholeFile(includeFile, &dwSize, IsLoadingFAini))) {
+                            if (auto pBuffer = static_cast<byte*>(pLoading->ReadWholeFile(includeFile, &dwSize, IsLoadingFAini, false))) {
                                 ini.LoadINIExt(pBuffer, dwSize, nullptr, true, true, false);
                                 GameDeleteArray(pBuffer, dwSize);
                             }
@@ -492,51 +690,44 @@ void CINIExt::LoadINIExt(uint8_t* pFile, size_t fileSize, const char* lpSection,
                             for (auto& [sectionName, pSection] : ini.Dict) {
                                 auto pTargetSection = AddOrGetSection(sectionName);
 
-                                std::vector<INIPair> targetIndicies;
-                                for (const auto& [index, key] : ParseIndiciesData(sectionName)) {
-                                    targetIndicies.emplace_back(key, GetString(pTargetSection, key));
+                                // Preserve untouched keys, then append overrides in source order.
+                                std::vector<INIPair> incoming;
+                                incoming.reserve(pSection.GetEntities().size());
+                                VisitIndexedIniEntries(pSection, [&](const auto& key, const auto& value) {
+                                    if (!key.IsEmpty())
+                                        incoming.emplace_back(key, value);
+                                });
+
+                                std::vector<INIPair> merged;
+                                if (pTargetSection->GetEntities().size()) {
+                                    FHashSet overridden;
+                                    overridden.reserve(incoming.size());
+                                    for (const auto& [key, value] : incoming)
+                                        overridden.emplace(key);
+                                    merged.reserve(pTargetSection->GetEntities().size());
+                                    VisitIndexedIniEntries(*pTargetSection, [&](const auto& key, const auto& value) {
+                                        if (!overridden.contains(key))
+                                            merged.emplace_back(key, value);
+                                    });
                                 }
 
-                                for (const auto& [index, key] : ini.ParseIndiciesData(sectionName)) {
-                                    if (key.IsEmpty()) continue;
-
-                                    auto value = ini.GetString(&pSection, key);
-
-                                    if (sectionName == includeSection) {
+                                if (sectionName == includeSection) {
+                                    for (const auto& [key, value] : incoming) {
                                         nextIncludeInis.emplace_back(key, value);
-
-                                        for (auto& [key2, value2] : currentIncludeInis) {
-                                            if (key2 == key) {
+                                        for (auto& [key2, value2] : currentIncludeInis)
+                                            if (key2 == key)
                                                 value2 = value;
-                                            }
-                                        }
                                     }
-
-                                    targetIndicies.erase(
-                                        std::remove_if(targetIndicies.begin(), targetIndicies.end(),
-                                            [&key](const INIPair& item) {
-                                        return item.first == key;
-                                    }),
-                                        targetIndicies.end()
-                                    );
-
-                                    targetIndicies.emplace_back(key, value);
                                 }
 
                                 DeleteSection(sectionName);
                                 pTargetSection = AddSection(sectionName);
 
-                                int index = 0;
-                                for (const auto& [key, value] : targetIndicies)
-                                {
-                                    writeString(pTargetSection, sectionName, key, value);
-
-                                    std::pair<ppmfc::CString, int> ins =
-                                        std::make_pair((ppmfc::CString)key, index++);
-
-                                    std::pair<INIIndiceDict::iterator, bool> ret;
-                                    reinterpret_cast<FAINIIndicesMap*>(&pTargetSection->GetIndices())->insert(&ret, &ins);
-                                }
+                                ParsedSection target{ this, pTargetSection, sectionName };
+                                for (const auto& [key, value] : merged)
+                                    target.Put(key, value);
+                                for (const auto& [key, value] : incoming)
+                                    target.Put(key, value);
                             }
 
                             loadAresInheritedIni(&ini);
@@ -588,16 +779,6 @@ void CINIExt::LoadINIExt(uint8_t* pFile, size_t fileSize, const char* lpSection,
 void CINIExt::InheritSectionRecursive(const ppmfc::CString& sectionName,
     std::set<ppmfc::CString>& visited)
 {
-    auto writeString = [this](INISection* pSection, const ppmfc::CString& sectionName, const FString& key, const FString& value)
-    {
-        std::pair<ppmfc::CString, ppmfc::CString> ins = std::make_pair(key, value);
-        std::pair<INIStringDict::iterator, bool> ret;
-        reinterpret_cast<FAINIEntriesMap*>(&pSection->GetEntities())->insert(&ret, &ins);
-        if (!ret.second)
-            new(&ret.first->second) ppmfc::CString(value);
-        FnRecordKey(this, sectionName, key);
-    };
-
     if (visited.count(sectionName)) {
         return;
     }
@@ -606,23 +787,14 @@ void CINIExt::InheritSectionRecursive(const ppmfc::CString& sectionName,
     auto pSection = GetSection(sectionName);
     if (!pSection) return;
 
-    if (KeyExists(sectionName, "$Inherits"))
+    if (auto* value = pSection->TryGetString("$Inherits"))
     {
-        auto inherits = STDHelpers::SplitString(GetString(pSection, "$Inherits"));
-
+        const auto inherits = STDHelpers::SplitString(*value);
         for (const auto& parent : inherits)
-        {
             if (!parent.IsEmpty())
-            {
                 InheritSectionRecursive(parent, visited);
-            }
-        }
-    }
 
-    if (KeyExists(sectionName, "$Inherits"))
-    {
-        auto inherits = STDHelpers::SplitString(GetString(pSection, "$Inherits"));
-
+        ParsedSection target{ this, pSection, sectionName };
         for (const auto& parentName : inherits)
         {
             if (parentName.IsEmpty()) continue;
@@ -631,17 +803,8 @@ void CINIExt::InheritSectionRecursive(const ppmfc::CString& sectionName,
             {
                 for (const auto& [key, value] : pParent->GetEntities())
                 {
-                    if (!KeyExists(sectionName, key))
-                    {
-                        size_t currentIndex = pSection->GetEntities().size();
-
-                        writeString(pSection, sectionName, key, value);
-
-                        std::pair<ppmfc::CString, int> ins =
-                            std::make_pair((ppmfc::CString)key, (int)currentIndex);
-                        std::pair<INIIndiceDict::iterator, bool> ret;
-                        reinterpret_cast<FAINIIndicesMap*>(&pSection->GetIndices())->insert(&ret, &ins);
-                    }
+                    if (pSection->GetEntities().find(key) == pSection->GetEntities().end())
+                        target.Put(key, value);
                 }
             }
         }
@@ -651,7 +814,7 @@ void CINIExt::InheritSectionRecursive(const ppmfc::CString& sectionName,
 void CINIExt::LoadFASetting(const FString& path)
 {
     DWORD size;
-    if (auto pBuffer = (byte*)CLoadingExt::GetExtension()->ReadWholeFile(path, &size, true))
+    if (auto pBuffer = (byte*)CLoadingExt::GetExtension()->ReadWholeFile(path, &size, true, false))
     {
         TempValueHolder<bool> scaled(IsLoadingFAini, true);
         LoadINIExt(pBuffer, size, nullptr, true, true, true);
@@ -709,7 +872,7 @@ DEFINE_HOOK(47FFB0, CLoading_LoadTSINI, 7)
 
     CINIManager::GetInstance().SetProperty(pINI, pFile);
     DWORD dwSize = 0;
-    if (auto pBuffer = static_cast<byte*>(pThis->ReadWholeFile(pFile, &dwSize))) {
+    if (auto pBuffer = static_cast<byte*>(pThis->ReadWholeFile(pFile, &dwSize, false, false))) {
         pINI->LoadINIExt(pBuffer, dwSize, nullptr, !bMerge, true, true);
         GameDeleteArray(pBuffer, dwSize);
     }
@@ -768,7 +931,7 @@ DEFINE_HOOK(47FFB0, CLoading_LoadTSINI, 7)
         extraFile += paths.back();
         Logger::Debug("Include Ext Loaded Extra File: %s\n", extraFile);
         DWORD dwSize = 0;
-        if (auto pBuffer = static_cast<byte*>(pThis->ReadWholeFile(extraFile, &dwSize))) {
+        if (auto pBuffer = static_cast<byte*>(pThis->ReadWholeFile(extraFile, &dwSize, false, false))) {
             CINIExt ini;
             ini.LoadINIExt(pBuffer, dwSize, nullptr, !bMerge, true, true);
             GameDeleteArray(pBuffer, dwSize);
@@ -825,6 +988,7 @@ DEFINE_HOOK(47FFB0, CLoading_LoadTSINI, 7)
 DEFINE_HOOK(4536B0, CINI_WriteToFile, 8)
 {
     GET(CINIExt*, pThis, ECX);
+    MapObjects::BeforeDocument(pThis);
     GET_STACK(const char*, lpPath, 0x4);
 
     std::ofstream out(lpPath, std::ios::binary | std::ios::out);
@@ -834,29 +998,21 @@ DEFINE_HOOK(4536B0, CINI_WriteToFile, 8)
     }
 
     std::ostringstream oss;
-    for (const auto& [sectionName, pSection] : CINIOrderTracker::GetSections(pThis, ExtConfigs::SaveMap_PreserveINISorting))
-    {
-        oss << "[" << sectionName << "]\n";
-        for (const auto& [key, value] : CINIOrderTracker::GetEntries(pThis, sectionName, pSection, ExtConfigs::SaveMap_AdaptiveSorting))
-        {
-            oss << key << "=" << value << "\n";
-        }
-        oss << "\n";
-    }
+    CINIOrderTracker::VisitSections(pThis, ExtConfigs::SaveMap_PreserveINISorting,
+        [&](const auto& sectionName, auto* section) {
+            oss << "[" << sectionName << "]\n";
+            CINIOrderTracker::VisitEntries(pThis, sectionName, section, ExtConfigs::SaveMap_AdaptiveSorting,
+                [&](const auto& key, const auto& value) { oss << key << "=" << value << "\n"; });
+            oss << "\n";
+        });
 
-    FString output = oss.str();
-    auto info = CINIManager::GetInstance().GetProperty(pThis);
-    if (info.Encoding == UTF8)
+    const auto encoding = CINIManager::GetInstance().GetProperty(pThis).Encoding;
+    auto output = IniOutput::Take(oss, encoding == UTF8 || encoding == UTF8_BOM);
+    if (encoding == UTF8_BOM)
     {
-        output.toUTF8();
-    }
-    else if(info.Encoding == UTF8_BOM)
-    {
-        output.toUTF8();
         const unsigned char bom[3] = { 0xEF, 0xBB, 0xBF };
         out.write(reinterpret_cast<const char*>(bom), 3);
     }
-
     out.write(output.data(), output.size());
     if (!out.good()) {
         R->EAX(0);
@@ -864,6 +1020,14 @@ DEFINE_HOOK(4536B0, CINI_WriteToFile, 8)
     }
     R->EAX(1);
     return 0x453A10;
+}
+
+// Lua and FScript can request a free INI key while a new object is still
+// only in memory. GetAvailableKey is a static host function.
+DEFINE_HOOK(499E80, CINI_SyncBeforeAvailableKey, 7)
+{
+    MapObjects::BeforeAccess(&CINIExt::CurrentDocument, R->Stack<const char*>(8));
+    return 0;
 }
 
 DEFINE_HOOK(446520, CINI_GetAvailableIndex, 7)

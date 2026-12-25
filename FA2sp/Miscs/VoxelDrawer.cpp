@@ -5,7 +5,6 @@ void VoxelDrawer::Initalize()
 {
     CncImgCreate();
     CncImgSetMaxFacing(32);
-    CncImgSetLightingSource(ExtConfigs::LightingSource[0], ExtConfigs::LightingSource[1], ExtConfigs::LightingSource[2]);
 }
 
 void VoxelDrawer::Finalize()
@@ -25,7 +24,7 @@ bool VoxelDrawer::LoadVPLFile(FString name)
     return result;
 }
 
-bool VoxelDrawer::LoadVXLFile(FString name)
+bool VoxelDrawer::LoadVXLFile(FString name, bool useDepthBuffer, int shadowIndex)
 {
     bool result = false;
     DWORD dwSize;
@@ -33,6 +32,8 @@ bool VoxelDrawer::LoadVXLFile(FString name)
     {
         if (CncImgIsVXLLoaded())
             CncImgClearCurrentVXL();
+        CncImgSetVoxelDepthBuffer(useDepthBuffer);
+        CncImgSetVoxelShadowIndex(shadowIndex);
         result = CncImgLoadVXLFile(pBuffer);
         GameDeleteArray(pBuffer, dwSize);
     }
@@ -51,11 +52,9 @@ bool VoxelDrawer::LoadHVAFile(FString name)
     return result;
 }
 
-bool VoxelDrawer::GetImageData(unsigned int nFacing, unsigned char*& pBuffer, int& width,
-    int& height, int& x, int& y, const int F, const int L, const int H, bool Shadow, int fireAngle, bool mainBody, float tilt_angle, float tilt_direction)
+static bool ReadVoxelFrame(unsigned int nIndex, unsigned char*& pBuffer, int& width,
+    int& height, int& x, int& y, bool Shadow)
 {
-    const unsigned int nIndex = ExtConfigs::ExtFacings ? nFacing : nFacing * 4;
-    CncImgPrepareVXLCache(nIndex, F, L, H, fireAngle, mainBody && !ExtConfigs::InGameDisplay_Shadow_OnGround, tilt_angle, tilt_direction);
     if (Shadow)
         CncImgGetShadowImageFrame(nIndex, &width, &height, &x, &y);
     else
@@ -67,10 +66,35 @@ bool VoxelDrawer::GetImageData(unsigned int nFacing, unsigned char*& pBuffer, in
     return CncImgGetImageData(nIndex, &pBuffer);
 }
 
-bool VoxelDrawer::GetImageData(unsigned int nFacing, unsigned char*& pBuffer, VoxelRectangle& rect,
-    const int F, const int L, const int H, bool Shadow, int fireAngle, bool mainBody, float tilt_angle, float tilt_direction)
+bool VoxelDrawer::GetImageData(unsigned int nFacing, unsigned char*& pBuffer, int& width,
+    int& height, int& x, int& y, const int F, const int L, const int H, bool Shadow, int fireAngle, bool mainBody, int slopeIndex)
 {
-    return GetImageData(nFacing, pBuffer, rect.W, rect.H, rect.X, rect.Y, F, L, H, Shadow, fireAngle, mainBody, tilt_angle, tilt_direction);
+    const unsigned int nIndex = ExtConfigs::ExtFacings ? nFacing : nFacing * 4;
+    if (!CncImgYRPrepareVXLCache(nIndex, F, L, H, fireAngle, mainBody && !ExtConfigs::InGameDisplay_Shadow_OnGround, slopeIndex))
+        return false;
+    return ReadVoxelFrame(nIndex, pBuffer, width, height, x, y, Shadow);
+}
+
+bool VoxelDrawer::GetImageAndShadow(unsigned int facing, unsigned char*& image, VoxelRectangle& rect,
+    unsigned char*& shadow, VoxelRectangle& shadowRect, bool mainBody, int fireAngle, int slopeIndex)
+{
+    const unsigned int index = ExtConfigs::ExtFacings ? facing : facing * 4;
+    const bool vanilla = !ExtConfigs::InGameDisplay_Shadow_OnGround;
+    if (!CncImgYRPrepareVXLCache(index, 0, 0, 0, fireAngle, vanilla, slopeIndex) ||
+        !ReadVoxelFrame(index, image, rect.W, rect.H, rect.X, rect.Y, false))
+        return false;
+
+    // One prepare produces both buffers. Attached parts can request a different
+    // projection for their shadow, in which case the second prepare is required.
+    if (vanilla && !mainBody && !CncImgYRPrepareVXLCache(index, 0, 0, 0, fireAngle, false, slopeIndex))
+        return false;
+    return ReadVoxelFrame(index, shadow, shadowRect.W, shadowRect.H, shadowRect.X, shadowRect.Y, true);
+}
+
+bool VoxelDrawer::GetImageData(unsigned int nFacing, unsigned char*& pBuffer, VoxelRectangle& rect,
+    const int F, const int L, const int H, bool Shadow, int fireAngle, bool mainBody, int slopeIndex)
+{
+    return GetImageData(nFacing, pBuffer, rect.W, rect.H, rect.X, rect.Y, F, L, H, Shadow, fireAngle, mainBody, slopeIndex);
 }
 
 bool VoxelDrawer::IsVPLLoaded()

@@ -1,5 +1,6 @@
 #include "CMcpServer.h"
 #include "CLuaConsole.h"
+#include "../../LogicObjects/Store.h"
 #include <httplib.h>
 #include <json.hpp>
 #include <thread>
@@ -964,6 +965,7 @@ bool CMcpServer::IsRunning()
 // Return empty string on failure.
 static std::string CaptureMapIniState()
 {
+    MapObjects::BeforeDocument(&CINIExt::CurrentDocument);
 	std::ostringstream oss;
     for (auto& section : CINIExt::CurrentDocument->Dict)
     {
@@ -1172,6 +1174,7 @@ void CMcpServer::HandleRunLua(MCPRequest* req)
     }
 
     {
+        Logic::Batch logic;
         VEHGuard guard(false);  // disable VEH during Lua execution
         if (IsDebuggerPresent())
         {
@@ -1236,25 +1239,8 @@ void CMcpServer::HandleRunLua(MCPRequest* req)
             body; \
         }
 
-    REDRAW_IF(updateBuilding, CMapDataExt::UpdateFieldStructureData_RedrawMinimap());
-    REDRAW_IF(updateUnit,      CMapDataExt::UpdateFieldUnitData_RedrawMinimap());
-    REDRAW_IF(updateInfantry,  CMapDataExt::UpdateFieldInfantryData_RedrawMinimap());
-    REDRAW_IF(updateAircraft,  CMapDataExt::UpdateFieldAircraftData_RedrawMinimap());
     REDRAW_IF(updateNode,      CMapData::Instance->UpdateFieldBasenodeData(FALSE));
-    REDRAW_IF(updateCellTag,   CMapData::Instance->UpdateFieldCelltagData(FALSE));
 
-    REDRAW_IF(updateTrigger,   {
-        bool noEditor = true;
-        for (int i = 0; i < TRIGGER_EDITOR_MAX_COUNT; ++i)
-            if (CNewTrigger::Instance[i].GetHandle())
-            { noEditor = false; ::SendMessage(CNewTrigger::Instance[i].GetHandle(), 114514, 0, 0); }
-        if (noEditor) CMapDataExt::UpdateTriggers();
-    });
-
-    REDRAW_IF(updateAITrigger, { if (CNewAITrigger::GetHandle()) ::SendMessage(CNewAITrigger::GetHandle(), 114514, 0, 0); });
-    REDRAW_IF(updateScript,    { if (CNewScript::GetHandle())    ::SendMessage(CNewScript::GetHandle(), 114514, 0, 0); });
-    REDRAW_IF(updateTeam,      { if (CNewTeamTypes::GetHandle())  ::SendMessage(CNewTeamTypes::GetHandle(), 114514, 0, 0); });
-    REDRAW_IF(updateTaskforce, { if (CNewTaskforce::GetHandle())  ::SendMessage(CNewTaskforce::GetHandle(), 114514, 0, 0); });
     REDRAW_IF(updateVariable,  { if (CNewLocalVariables::GetHandle()) ::SendMessage(CNewLocalVariables::GetHandle(), 114514, 0, 0); });
 
     REDRAW_IF(updateMinimap,   {
@@ -1294,7 +1280,6 @@ void CMcpServer::HandleRunLua(MCPRequest* req)
         CLuaConsole::needRedraw = false;
     }
 
-    CMapDataExt::DeleteBuildingByIniID = false;
     #undef REDRAW_IF
 
     // Capture INI state after script and compute diff (if tracking enabled)
@@ -1703,70 +1688,60 @@ void CMcpServer::HandleObserve(MCPRequest* req)
         auto& cellExt = pMap->CellDataExts[pos];
         for (int i = 0; i < 3; ++i)
         {
-            if (cell->Infantry[i] > -1)
+            if (const auto* data = MapObjects::Objects(MapObjects::Kind::Infantry).At(cell->Infantry[i]); data)
             {
-                auto& obj = Renderer::Infantries[cell->Infantry[i]];
-                auto data = obj.GetData();
 
                 infantry.push_back({
-                    {"index", cell->Infantry[i]},
+                    {"index", MapObjects::Objects(MapObjects::Kind::Infantry).Ordinal(cell->Infantry[i])},
                     {"id", data->TypeID},
                     {"name", ToExternalEncoding(CViewObjectsExt::QueryUIName(data->TypeID, true))},
                     {"house", data->House},
-                    {"x", atoi(data->Y)},
-                    {"y", atoi(data->X)}
+                    {"x", data->Y},
+                    {"y", data->X}
                 });
             }
         }
-        if (cell->Unit > -1)
+        if (const auto* data = MapObjects::Objects(MapObjects::Kind::Unit).At(cell->Unit); data)
         {
-            auto& obj = Renderer::Vehicles[cell->Unit];
-            auto data = obj.GetData();
 
             unit.push_back({
-                {"index", cell->Unit},
+                {"index", MapObjects::Objects(MapObjects::Kind::Unit).Ordinal(cell->Unit)},
                 {"id", data->TypeID},
                 {"name", ToExternalEncoding(CViewObjectsExt::QueryUIName(data->TypeID, true))},
                 {"house", data->House},
-                {"x", atoi(data->Y)},
-                {"y", atoi(data->X)}
+                {"x", data->Y},
+                {"y", data->X}
             });
         }
-        if (cell->Aircraft > -1)
+        if (const auto* data = MapObjects::Objects(MapObjects::Kind::Aircraft).At(cell->Aircraft); data)
         {
-            auto& obj = Renderer::Aircrafts[cell->Aircraft];
-            auto data = obj.GetData();
 
             aircraft.push_back({
-                {"index", cell->Aircraft},
+                {"index", MapObjects::Objects(MapObjects::Kind::Aircraft).Ordinal(cell->Aircraft)},
                 {"id", data->TypeID},
                 {"name", ToExternalEncoding(CViewObjectsExt::QueryUIName(data->TypeID, true))},
                 {"house", data->House},
-                {"x", atoi(data->Y)},
-                {"y", atoi(data->X)}
+                {"x", data->Y},
+                {"y", data->X}
             });
         }
-        if (cell->Structure > -1 && addedBuildings.find(cell->Structure) == addedBuildings.end())
+        if (const auto* data = MapObjects::Objects(MapObjects::Kind::Building).At(cell->Structure); data && addedBuildings.insert(cell->Structure).second)
         {
-            addedBuildings.insert(cell->Structure);
-            auto& obj = Renderer::Buildings[cell->Structure];
-            auto data = obj.GetData();
 
             building.push_back({
-                {"index", obj.GetIniIndex()},
+                {"index", MapObjects::Objects(MapObjects::Kind::Building).Ordinal(cell->Structure)},
                 {"id", data->TypeID},
                 {"name", ToExternalEncoding(CViewObjectsExt::QueryUIName(data->TypeID, true))},
                 {"house", data->House},
-                {"x", atoi(data->Y)},
-                {"y", atoi(data->X)}
+                {"x", data->Y},
+                {"y", data->X}
             });
         }
-        if (cell->Terrain > -1)
+        if (const auto* terrain = MapObjects::Objects(MapObjects::Kind::Terrain).At(cell->Terrain))
         {
-			auto& terrain = CMapData::Instance->TerrainDatas[cell->Terrain];
-			terrainType.push_back({
-                {"index", cell->Terrain},
-                {"id", terrain.TypeID},
+            terrainType.push_back({
+                {"index", MapObjects::Objects(MapObjects::Kind::Terrain).Ordinal(cell->Terrain)},
+                {"id", terrain->TypeID},
                 {"x", coordY},
                 {"y", coordX}
             });
@@ -1838,6 +1813,7 @@ static void ExecuteLuaScript(MCPRequest* req)
 
     auto& Lua = CLuaConsole::Lua;
     {
+        Logic::Batch logic;
         VEHGuard guard(false);  // disable VEH during Lua execution
         try
         {

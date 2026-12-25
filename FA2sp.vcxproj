@@ -167,7 +167,7 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>false</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>WIN32;_CRT_SECURE_NO_WARNINGS;_X86_;NOMINMAX;SYR_VER=2;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_CRT_SECURE_NO_WARNINGS;_X86_;NOMINMAX;SYR_VER=2;RMG_DIAGNOSTICS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <ExceptionHandling>false</ExceptionHandling>
       <BufferSecurityCheck>
@@ -227,6 +227,7 @@
     <ClCompile Include="FA2sp\ExtraWindow\CNewAITrigger\CNewAITrigger.cpp" />
     <ClCompile Include="FA2sp\ExtraWindow\CNewComboUInputDlg\CNewComboUInputDlg.cpp" />
     <ClCompile Include="FA2sp\ExtraWindow\CNewEasterEgg\CNewEasterEgg.cpp" />
+    <ClCompile Include="FA2sp\ExtraWindow\CNewEasterEgg\InternationalChess.cpp" />
     <ClCompile Include="FA2sp\ExtraWindow\CNewHouse\CNewHouse.cpp" />
     <ClCompile Include="FA2sp\ExtraWindow\CNewINIEditor\CNewINIEditor.cpp" />
     <ClCompile Include="FA2sp\ExtraWindow\CNewLocalVariables\CNewLocalVariables.cpp" />
@@ -269,6 +270,7 @@
     <ClCompile Include="FA2sp\Ext\CFinalSunDlg\Body.ObjectBrowserControl.cpp" />
     <ClCompile Include="FA2sp\Ext\CFinalSunDlg\Body.PlaceConnectedTiles.cpp" />
     <ClCompile Include="FA2sp\Ext\CFinalSunDlg\Hooks.cpp" />
+    <ClCompile Include="FA2sp\Ext\CFinalSunDlg\Taskbar.cpp" />
     <ClCompile Include="FA2sp\Ext\CFinalSunDlg\Hooks.ObjectBrowserControl.cpp" />
     <ClCompile Include="FA2sp\Ext\CFinalSunDlg\Hooks.Toolbar.cpp" />
     <ClCompile Include="FA2sp\Ext\CHouses\Body.cpp" />
@@ -298,12 +300,15 @@
     <ClCompile Include="FA2sp\Ext\CLighting\Hooks.cpp" />
     <ClCompile Include="FA2sp\Ext\CLoading\Body.cpp" />
     <ClCompile Include="FA2sp\Ext\CLoading\Body.LoadObjects.cpp" />
+    <ClCompile Include="FA2sp\Ext\CLoading\AssetLookup.cpp" />
+    <ClCompile Include="FA2sp\Ext\CLoading\BuildingAnimation.cpp" />
     <ClCompile Include="FA2sp\Ext\CLoading\Body.MixManager.cpp" />
     <ClCompile Include="FA2sp\Ext\CLoading\Body.ResourcePack.cpp" />
     <ClCompile Include="FA2sp\Ext\CLoading\Hooks.cpp" />
     <ClCompile Include="FA2sp\Ext\CLoading\Hooks.InitPalettes.cpp" />
     <ClCompile Include="FA2sp\Ext\CLoading\Hooks.LoadObjects.cpp" />
     <ClCompile Include="FA2sp\Ext\CMapData\Body.cpp" />
+    <ClCompile Include="FA2sp\Ext\CMapData\TerrainHistory.cpp" />
     <ClCompile Include="FA2sp\Ext\CMapData\Body.RandomGround.cpp" />
     <ClCompile Include="FA2sp\Ext\CMapData\Body.Pathfinding.cpp" />
     <ClCompile Include="FA2sp\Ext\CMapData\Body.ResizeMap.cpp" />
@@ -346,7 +351,16 @@
     <ClCompile Include="FA2sp\Helpers\FString.cpp" />
     <ClCompile Include="FA2sp\Helpers\InstructionSet.cpp" />
     <ClCompile Include="FA2sp\Helpers\MultimapHelper.cpp" />
+    <ClCompile Include="FA2sp\LogicObjects\Codec.cpp" />
+    <ClCompile Include="FA2sp\LogicObjects\Store.cpp" />
+    <ClCompile Include="FA2sp\LogicObjects\Document.cpp" />
+    <ClCompile Include="FA2sp\LogicObjects\LogicHost.cpp" />
+    <ClInclude Include="FA2sp\LogicObjects\LogicHost.h" />
+    <ClCompile Include="FA2sp\MapObjects\ObjectStore.cpp" />
+    <ClCompile Include="FA2sp\MapObjects\ObjectIni.cpp" />
+    <ClCompile Include="FA2sp\MapObjects\Host.cpp" />
     <ClCompile Include="FA2sp\Helpers\CINIOrderTracker.cpp" />
+    <ClCompile Include="FA2sp\Helpers\ReferenceIndex.cpp" />
     <ClCompile Include="FA2sp\Helpers\STDHelpers.cpp" />
     <ClCompile Include="FA2sp\Helpers\WinVer.cpp" />
     <ClCompile Include="FA2sp\Hooks.Debug.cpp" />
@@ -359,7 +373,12 @@
     <ClCompile Include="FA2sp\Miscs\Hooks.DirectDraw.cpp" />
     <ClCompile Include="FA2sp\Miscs\Hooks.ShpLoad.cpp" />
     <ClCompile Include="FA2sp\Miscs\Hooks.Memory.cpp" />
-    <ClCompile Include="FA2sp\Miscs\Hooks.UserScripts.cpp" />
+    <ClCompile Include="FA2sp\FScript\Compiler.cpp" />
+    <ClCompile Include="FA2sp\FScript\Interpreter.cpp" />
+    <ClCompile Include="FA2sp\FScript\EditorHost.cpp" />
+    <ClCompile Include="FA2sp\ExtraWindow\CFScriptConsole\CFScriptConsole.cpp" />
+    <ClCompile Include="FA2sp\FScript\ObjectCommands.cpp" />
+    <ClCompile Include="FA2sp\FScript\TileCommands.cpp" />
     <ClCompile Include="FA2sp\Miscs\TheaterInfo.cpp" />
     <ClCompile Include="FA2sp\Miscs\VoxelDrawer.cpp" />
     <ClCompile Include="FA2sp\Miscs\Exception.cpp" />
@@ -387,10 +406,13 @@
     <ClCompile Include="FA2sp\ExtraWindow\CTileManager\CTileManager.cpp" />
     <ClCompile Include="FA2sp\MapGen\CMapGenDataFeed.cpp" />
     <ClCompile Include="FA2sp\MapGen\CMapGenBridge.cpp" />
+    <ClCompile Include="FA2sp\MapGen\CMapGenPatch.cpp" />
     <ClCompile Include="MapGenerator\MapGenerator\MapGen.cpp" />
     <ClCompile Include="MapGenerator\MapGenerator\MapGenCleanup.cpp" />
     <ClCompile Include="MapGenerator\MapGenerator\MapGenDone.cpp" />
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenPipeline.cpp" />
     <ClCompile Include="MapGenerator\MapGenerator\MapGenHills.cpp" />
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenOrganicHills.cpp" />
     <ClCompile Include="MapGenerator\MapGenerator\MapGenLAT.cpp" />
     <ClCompile Include="MapGenerator\MapGenerator\MapGenLake.cpp" />
     <ClCompile Include="MapGenerator\MapGenerator\MapGenMaking.cpp" />
@@ -399,8 +421,16 @@
     <ClCompile Include="MapGenerator\MapGenerator\MapGenRegion.cpp" />
     <ClCompile Include="MapGenerator\MapGenerator\MapGenRiver.cpp" />
     <ClCompile Include="MapGenerator\MapGenerator\MapGenStartpoint.cpp" />
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenIslandLayout.cpp" />
     <ClCompile Include="MapGenerator\MapGenerator\MapGenTech.cpp" />
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenTerrainShape.cpp" />
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenConnectionAudit.cpp" />
     <ClCompile Include="MapGenerator\MapGenerator\MapGenTiberium.cpp" />
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenRoads.cpp" />
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenHighways.cpp" />
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenWoodBridges.cpp" />
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenWaterCliffs.cpp" />
+    <ClCompile Include="MapGenerator\MapGenerator\MapGenCoastalCliffs.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="FA2sp\Algorithms\base64.h" />
@@ -418,6 +448,7 @@
     <ClInclude Include="FA2sp\ExtraWindow\CCsfEditor\CCsfEditor.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CListUInputDlg\CListUInputDlg.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CLuaConsole\CLuaConsole.h" />
+    <ClInclude Include="FA2sp\ExtraWindow\CLuaConsole\LuaBrush.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CLuaDialog\CLuaDialog.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CMapRendererDlg\CMapRendererDlg.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CMeasurementToolbox\CMeasurementToolbox.h" />
@@ -426,6 +457,12 @@
     <ClInclude Include="FA2sp\ExtraWindow\CNewAITrigger\CNewAITrigger.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CNewComboUInputDlg\CNewComboUInputDlg.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CNewEasterEgg\CNewEasterEgg.h" />
+    <ClInclude Include="FA2sp\ExtraWindow\CNewEasterEgg\Gomoku.h" />
+    <ClInclude Include="FA2sp\ExtraWindow\CNewEasterEgg\Xiangqi.h" />
+    <ClInclude Include="FA2sp\ExtraWindow\CNewEasterEgg\BoardSearch.h" />
+    <ClInclude Include="FA2sp\ExtraWindow\CNewEasterEgg\BoardStyle.h" />
+    <ClInclude Include="FA2sp\ExtraWindow\CNewEasterEgg\ComputerTurn.h" />
+    <ClInclude Include="FA2sp\ExtraWindow\CNewEasterEgg\Chess.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CNewHouse\CNewHouse.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CNewINIEditor\CNewINIEditor.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CNewLocalVariables\CNewLocalVariables.h" />
@@ -434,10 +471,15 @@
     <ClInclude Include="FA2sp\ExtraWindow\CNewTag\CNewTag.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CNewTaskforce\CNewTaskforce.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CNewTeamTypes\CNewTeamTypes.h" />
+    <ClInclude Include="FA2sp\ExtraWindow\CNewTeamTypes\TeamPanel.h" />
+    <None Include="FA2sp\ExtraWindow\CNewTeamTypes\TeamControls.rc2" />
+    <ClInclude Include="FA2sp\LogicObjects\TeamLinks.h" />
+    <ClInclude Include="FA2sp\ExtraWindow\EditorWindow.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CNewTipsOfTheDay\CNewTipsOfTheDay.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CNewTrigger\CNewTrigger.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CObjectSearch\CObjectSearch.h" />
     <ClInclude Include="FA2sp\ExtraWindow\Common.h" />
+    <ClInclude Include="FA2sp\ExtraWindow\LogicRowList.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CFA2spOptions\CFA2spOptions.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CSearhReference\CSearhReference.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CSelectAutoShore\CSelectAutoShore.h" />
@@ -457,11 +499,16 @@
     <ClInclude Include="FA2sp\Ext\CCredits\Body.h" />
     <ClInclude Include="FA2sp\Ext\CFinalSunApp\Body.h" />
     <ClInclude Include="FA2sp\Ext\CFinalSunDlg\Body.h" />
+    <ClInclude Include="FA2sp\Ext\CFinalSunDlg\Taskbar.h" />
     <ClInclude Include="FA2sp\Ext\CHouses\Body.h" />
     <ClInclude Include="FA2sp\Ext\CIsoView\Body.h" />
     <ClInclude Include="FA2sp\Ext\CIsoView\MapExport.h" />
     <ClInclude Include="FA2sp\Ext\CIsoView\MapPngEncoder.h" />
     <ClInclude Include="FA2sp\Ext\CIsoView\DirectXCore.h" />
+    <ClInclude Include="FA2sp\Ext\CIsoView\OrderedQuadPass.h" />
+    <ClInclude Include="FA2sp\Ext\CIsoView\BaseTilePixels.h" />
+    <ClInclude Include="FA2sp\Ext\CIsoView\RenderPreparation.h" />
+    <ClInclude Include="FA2sp\Ext\CIsoView\SoftwareShadow.h" />
     <ClInclude Include="FA2sp\Ext\CMapData\HeightGenerator.h" />
     <ClInclude Include="FA2sp\Ext\CMapD\Body.h" />
     <ClInclude Include="FA2sp\Ext\CTileSetBrowserView\Body.h" />
@@ -469,7 +516,13 @@
     <ClInclude Include="FA2sp\Ext\CIsoView\RendererTypes.h" />
     <ClInclude Include="FA2sp\Ext\CLighting\Body.h" />
     <ClInclude Include="FA2sp\Ext\CLoading\Body.h" />
+    <ClInclude Include="FA2sp\Ext\CLoading\AssetLookup.h" />
+    <ClInclude Include="FA2sp\Ext\CLoading\BuildingAnimation.h" />
+    <ClInclude Include="FA2sp\Ext\CLoading\BuildingAnimationData.h" />
     <ClInclude Include="FA2sp\Ext\CMapData\Body.h" />
+    <ClInclude Include="FA2sp\Ext\CMapData\MapFormat.h" />
+    <ClInclude Include="FA2sp\Ext\CMapData\IndexedCellStore.h" />
+    <ClInclude Include="FA2sp\Ext\CMapData\MinimapObjects.h" />
     <ClInclude Include="FA2sp\Ext\CMapValidator\Body.h" />
     <ClInclude Include="FA2sp\Ext\CMinimap\Body.h" />
     <ClInclude Include="FA2sp\Ext\COptions\Body.h" />
@@ -493,7 +546,14 @@
     <ClInclude Include="FA2sp\FA2sp.h" />
     <ClInclude Include="FA2sp\FA2sp.Constants.h" />
     <ClInclude Include="FA2sp\Helpers\FString.h" />
+    <ClInclude Include="FA2sp\Helpers\MapLabelLookup.h" />
+    <ClInclude Include="FA2sp\Helpers\IndexedIniEntries.h" />
+    <ClInclude Include="FA2sp\Helpers\ReferenceParameters.h" />
+    <ClInclude Include="FA2sp\Helpers\ReferenceIndex.h" />
+    <ClInclude Include="FA2sp\Helpers\IniOutput.h" />
     <ClInclude Include="FA2sp\Helpers\WinVer.h" />
+    <ClInclude Include="FA2sp\Miscs\ClipboardRows.h" />
+    <ClInclude Include="FA2sp\Miscs\ClipboardUnits.h" />
     <ClInclude Include="FA2sp\Miscs\CopyPaste.h" />
     <ClInclude Include="FA2sp\Miscs\DialogStyle.h" />
     <ClInclude Include="FA2sp\Miscs\FileWatcher.h" />
@@ -501,6 +561,13 @@
     <ClInclude Include="FA2sp\Helpers\InstructionSet.h" />
     <ClInclude Include="FA2sp\Helpers\MultimapHelper.h" />
     <ClInclude Include="FA2sp\Helpers\Parser.h" />
+    <ClInclude Include="FA2sp\LogicObjects\GameTypes.h" />
+    <ClInclude Include="FA2sp\LogicObjects\Store.h" />
+    <ClInclude Include="FA2sp\LogicObjects\References.h" />
+    <ClInclude Include="FA2sp\MapObjects\ObjectStore.h" />
+    <ClInclude Include="FA2sp\MapObjects\ObjectIni.h" />
+    <ClInclude Include="FA2sp\MapObjects\Host.h" />
+    <ClInclude Include="FA2sp\MapObjects\CellLayers.h" />
     <ClInclude Include="FA2sp\Helpers\CINIOrderTracker.h" />
     <ClInclude Include="FA2sp\Helpers\SequencedKeyList.h" />
     <ClInclude Include="FA2sp\Helpers\STDHelpers.h" />
@@ -511,11 +578,17 @@
     <ClInclude Include="FA2sp\Miscs\Hooks.PreviewFix.h" />
     <ClInclude Include="FA2sp\Miscs\StringtableLoader.h" />
     <ClInclude Include="FA2sp\Miscs\TheaterInfo.h" />
-    <ClInclude Include="FA2sp\Miscs\UserScripts.h" />
+    <ClInclude Include="FA2sp\FScript\Interpreter.h" />
+    <ClInclude Include="FA2sp\FScript\EditorHost.h" />
+    <ClInclude Include="FA2sp\ExtraWindow\CFScriptConsole\CFScriptConsole.h" />
+    <ClInclude Include="FA2sp\FScript\Commands.inc" />
     <ClInclude Include="FA2sp\Miscs\VoxelDrawer.h" />
     <ClInclude Include="FA2sp\Miscs\Exception.h" />
     <ClInclude Include="FA2sp\Miscs\MultiSelection.h" />
+    <ClInclude Include="FA2sp\Miscs\MapLighting.h" />
+    <ClInclude Include="FA2sp\Miscs\SHPFrame.h" />
     <ClInclude Include="FA2sp\Miscs\Palettes.h" />
+    <ClInclude Include="FA2sp\Miscs\RemapColor.h" />
     <ClInclude Include="FA2sp\Miscs\AudioBagSound.h" />
     <ClInclude Include="FA2sp\Miscs\SaveMap.h" />
     <ClInclude Include="FA2sp\resource.h" />
@@ -524,10 +597,12 @@
     <ClInclude Include="FA2sp\Helpers\Translations.h" />
     <ClInclude Include="FA2sp\ExtraWindow\CTileManager\CTileManager.h" />
     <ClInclude Include="MapGenerator\MapGenerator\MapGen.h" />
+    <ClInclude Include="MapGenerator\MapGenerator\MapGenDiag.h" />
     <ClInclude Include="MapGenerator\MapGenerator\MapGenFastSqrt.h" />
     <ClInclude Include="MapGenerator\MapGenerator\MapGenAtanTable.h" />
     <ClInclude Include="FA2sp\MapGen\CMapGenDataFeed.h" />
     <ClInclude Include="FA2sp\MapGen\CMapGenBridge.h" />
+    <ClInclude Include="FA2sp\MapGen\CMapGenPatch.h" />
     <ClInclude Include="FA2sp\Algorithms\sha1x86.h" />
     <ClInclude Include="FA2sp\Source\CIsoView.h" />
     <ClInclude Include="FA2sp\CncVxlRenderText.h" />
@@ -556,6 +631,7 @@
     <ResourceCompile Include="FA2sp\ExtraWindow\CNewTag\CNewTag.rc" />
     <ResourceCompile Include="FA2sp\ExtraWindow\CNewTaskforce\CNewTaskforce.rc" />
     <ResourceCompile Include="FA2sp\ExtraWindow\CNewTeamTypes\CNewTeamTypes.rc" />
+    <ResourceCompile Include="FA2sp\ExtraWindow\CNewTeamTypes\CCombinedTeamEditor.rc" />
     <ResourceCompile Include="FA2sp\ExtraWindow\CNewTipsOfTheDay\CNewTipsOfTheDay.rc" />
     <ResourceCompile Include="FA2sp\ExtraWindow\CNewTrigger\CNewTrigger.rc" />
     <ResourceCompile Include="FA2sp\ExtraWindow\CObjectSearch\CObjectSearch.rc" />
@@ -576,6 +652,7 @@
     <ResourceCompile Include="FA2sp\UI\CCreateMap2.rc" />
     <ResourceCompile Include="FA2sp\UI\CCreateMap3A.rc" />
     <ResourceCompile Include="FA2sp\UI\CCreateMap3B.rc" />
+    <ResourceCompile Include="FA2sp\UI\CCreateWaypoint.rc" />
     <ResourceCompile Include="FA2sp\UI\CCredits.rc" />
     <ResourceCompile Include="FA2sp\UI\CEasterEgg.rc" />
     <ResourceCompile Include="FA2sp\UI\CInfantryDialog.rc" />

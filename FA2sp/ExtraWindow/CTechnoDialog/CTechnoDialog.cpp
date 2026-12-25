@@ -1,4 +1,5 @@
 #include "CTechnoDialog.h"
+#include "../../MapObjects/ObjectStore.h"
 #include "../../Helpers/Translations.h"
 #include "../../Helpers/STDHelpers.h"
 #include "../../Helpers/Helper.h"
@@ -210,6 +211,7 @@ BOOL CTechnoDialog::OnInitDialog(HWND hDlg)
         HWND hTrack = GetDlgItem(hDlg, 1003);
         if (hTrack)
         {
+            DarkTheme::ApplyNativeControlTheme(hTrack);
             SendMessage(hTrack, TBM_SETRANGE, TRUE, MAKELONG(0, 256));
             SendMessage(hTrack, TBM_SETPOS, TRUE, m_nStrength);
         }
@@ -221,7 +223,7 @@ BOOL CTechnoDialog::OnInitDialog(HWND hDlg)
     if (hDirection)
     {
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hDirection, nullptr, true);
+        vcb->Attach(hDirection, true);
         vcb->SetAutoSearchRestriction(&allowFilter);
         const char* directionKeys[] = {
             "Direction.NorthEast", "Direction.East", "Direction.SouthEast", "Direction.South",
@@ -255,7 +257,7 @@ BOOL CTechnoDialog::OnInitDialog(HWND hDlg)
     {
         TempValueHolder tmp(CMapDataExt::IsInitingPropertyDialog, true);
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hHouse, nullptr, false);
+        vcb->Attach(hHouse, false);
         ExtraWindow::LoadParams_Houses(*vcb, CMapData::Instance->IsMultiOnly(), false, ExtConfigs::PlayerAtXForTechnos);
         m_comboBoxes[hHouse] = std::move(vcb);
         if (!m_strHouse.IsEmpty())
@@ -273,7 +275,8 @@ BOOL CTechnoDialog::OnInitDialog(HWND hDlg)
     if (hTag)
     {
 		auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hTag, &ExtConfigs::SortByLabelName_Tag, true);
+        vcb->Attach(hTag);
+        vcb->EnableSortMenu("ComboSort.TechnoProperties.Tag", "SortByLabelName.Tag");
         ExtraWindow::LoadParams_Tags(*vcb, true);
         m_comboBoxes[hTag] = std::move(vcb);
 
@@ -284,7 +287,7 @@ BOOL CTechnoDialog::OnInitDialog(HWND hDlg)
             {
                 FString name;
                 name.Format("%s - %s", m_strTag,
-                    FString::GetParam(CINIExt::CurrentDocument->GetString("Tags", m_strTag, "0,MISSING,01000000"), 1));
+                    ExtraWindow::GetTagName(m_strTag));
                 index = m_comboBoxes[hTag]->FindStringExact(name);
             }
             else
@@ -303,7 +306,7 @@ BOOL CTechnoDialog::OnInitDialog(HWND hDlg)
     if (hState)
     {
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hState, nullptr, false);
+        vcb->Attach(hState, false);
         for (int i = 0; i < CMapDataExt::TechnoStates.size(); ++i)
         {
             const auto& state = CMapDataExt::TechnoStates[i];
@@ -337,7 +340,7 @@ BOOL CTechnoDialog::OnInitDialog(HWND hDlg)
         if (hCombo)
         {
             auto vcb = std::make_unique<VirtualComboBoxEx>();
-            vcb->Attach(hCombo, nullptr, true);
+            vcb->Attach(hCombo, true);
             vcb->SetAutoSearchRestriction(&allowFilter);
             for (const auto* item : ci.items)
                 vcb->AddString(item);
@@ -412,7 +415,7 @@ BOOL CTechnoDialog::OnInitDialog(HWND hDlg)
     if (hSpotlight)
     {
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hSpotlight, nullptr, true);
+        vcb->Attach(hSpotlight, true);
         vcb->SetAutoSearchRestriction(&allowFilter);
         vcb->AddString(Translations::TranslateOrDefault("StructSpotlight.0", "0 - No spotlight"));
         vcb->AddString(Translations::TranslateOrDefault("StructSpotlight.1", "1 - Rules.ini setting"));
@@ -433,7 +436,7 @@ BOOL CTechnoDialog::OnInitDialog(HWND hDlg)
     if (hVeteran)
     {
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hVeteran, nullptr, true);
+        vcb->Attach(hVeteran, true);
         vcb->SetAutoSearchRestriction(&allowFilter);
         const char* veteranKeys[] = {
             "ObjectInfo.Veterancy.Rookie", "ObjectInfo.Veterancy.Veteran", "ObjectInfo.Veterancy.Elite"
@@ -462,7 +465,7 @@ BOOL CTechnoDialog::OnInitDialog(HWND hDlg)
     if (hAbove)
     {
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hAbove, nullptr, true);
+        vcb->Attach(hAbove, true);
         vcb->SetAutoSearchRestriction(&allowFilter);
         vcb->AddString("0");
         vcb->AddString("1");
@@ -482,17 +485,16 @@ BOOL CTechnoDialog::OnInitDialog(HWND hDlg)
     if (hFollow)
     {
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hFollow, nullptr, true);
+        vcb->Attach(hFollow, true);
         vcb->AddString("-1 - None");
-        if (auto pSection = CINIExt::CurrentDocument->GetSection("Units"))
+        const auto& units = MapObjects::Objects(MapObjects::Kind::Unit);
         {
-			int index = 0;
-			FString text;
-			for (const auto& [key, value] : pSection->GetEntities())
+            int index = 0;
+            FString text;
+            for (int slot : units.Ordered())
             {
-                auto id = FString::GetParam(value, 1);
-                auto x = FString::GetParam(value, 4);
-                auto y = FString::GetParam(value, 3);
+                const auto& obj = *units.At(slot);
+                const auto& id = obj.TypeID;
                 FString display;
                 FString name = Variables::RulesMap.GetString(id, "Name");
                 if (name.IsEmpty() || !Translations::GetTranslationItem(name, display))
@@ -504,7 +506,7 @@ BOOL CTechnoDialog::OnInitDialog(HWND hDlg)
                     display.Format("%s (%s)", display, id);
                 }
 
-                text.Format("%d - %s (%s, %s)", index++, display, y, x);
+                text.Format("%d - %s (%d, %d)", index++, display, obj.Y, obj.X);
                 vcb->AddString(text);
             }
         }
@@ -524,7 +526,7 @@ BOOL CTechnoDialog::OnInitDialog(HWND hDlg)
     if (hAutoNO)
     {
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hAutoNO, nullptr, true);
+        vcb->Attach(hAutoNO, true);
         vcb->SetAutoSearchRestriction(&allowFilter);
         vcb->AddString("0");
         vcb->AddString("1");
@@ -544,7 +546,7 @@ BOOL CTechnoDialog::OnInitDialog(HWND hDlg)
     if (hAutoYES)
     {
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hAutoYES, nullptr, true);
+        vcb->Attach(hAutoYES, true);
         vcb->SetAutoSearchRestriction(&allowFilter);
         vcb->AddString("0");
         vcb->AddString("1");
@@ -564,7 +566,7 @@ BOOL CTechnoDialog::OnInitDialog(HWND hDlg)
     if (hSellable)
     {
         auto vcb = std::make_unique<VirtualComboBoxEx>();
-        vcb->Attach(hSellable, nullptr, true);
+        vcb->Attach(hSellable, true);
         vcb->SetAutoSearchRestriction(&allowFilter);
         vcb->AddString("0");
         vcb->AddString("1");

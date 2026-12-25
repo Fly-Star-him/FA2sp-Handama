@@ -27,13 +27,6 @@ enum class ObjType
     None
 };
 
-struct ObjInfo
-{
-    FString id;
-    FString name;
-    ObjType type;
-};
-
 // A static window class
 class CBatchTrigger
 {
@@ -78,6 +71,7 @@ public:
         return CBatchTrigger::m_hwnd;
     }
     static void RefreshTrigger(int index);
+    static void ScheduleTriggerListRefresh(const Logic::Changes& changes);
     static void OnDroppedIntoCell(int row, int col, const FString& value);
     static bool OnEnterKeyDown(HWND& hWnd);
 
@@ -95,7 +89,7 @@ protected:
     static void OnSearchEditChanged();
     static void OnClickUseID();
     static void OnClickDisplayID();
-    static void UpdateListBox();
+    static void UpdateListBox(bool preserveSelection = false, std::optional<LabelSortOrder> order = std::nullopt);
     static void OnClickMove(bool isUp);
     static void OnClickClearHighlight();
     static void OnClickHelp();
@@ -114,7 +108,6 @@ protected:
     static HWND CreateInplaceEdit(HWND hListView, int row, int col, const char* initialText);
     static void EndInplaceEdit(bool bSave);
     static void SetFontColor(HWND hListView, int row, int col, COLORREF color);
-    static void AddObject(const FString& id, const FString& name, ObjType type);
     static FString IdToName(const FString& id);
     static FString NameToId(const FString& name, ObjType forceType);
 
@@ -157,11 +150,6 @@ private:
     static bool bUseID;
     static bool bDisplayID;
 
-    static std::vector<ObjInfo> objects;
-    static FHashMap<ObjInfo*> idIndex;
-    static FHashMap<ObjInfo*> triggerNameIndex;
-    static FHashMap<ObjInfo*> tagNameIndex;
-    static FHashMap<ObjInfo*> teamNameIndex;
     static HelpDlg hdHelp;
     static TransparencyHelper m_transparency;
 

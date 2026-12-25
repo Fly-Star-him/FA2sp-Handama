@@ -1,8 +1,10 @@
 #pragma once
 #include "Body.h"
 #include "../CLoading/Body.h"
+#include "../CLoading/BuildingAnimationData.h"
 #include "../CMapData/Body.h"
 #include "CTileTypeClass.h"
+#include "RenderPreparation.h"
 
 namespace Renderer
 {
@@ -99,6 +101,7 @@ namespace Renderer
         short PowerUp3LocXX = 0;
         short PowerUp3LocYY = 0;
         BuildingDataExt* pDataExt = nullptr;
+        std::unique_ptr<BuildingAnimation::Type> Animations;
 
         BuildingType() = default;
         void Init(FString_view id);
@@ -133,8 +136,8 @@ namespace Renderer
 
         InfantryType() = default;
         void Init(FString_view id);
-        ImageDataClassSafe* GetImageData(const CInfantryData& obj, const LandType landType) const;
-        ImageDataClassSafe* GetShadowData(const CInfantryData& obj, const LandType landType) const;
+        ImageDataClassSafe* GetImageData(const MapObjects::Data& obj, const LandType landType) const;
+        ImageDataClassSafe* GetShadowData(const MapObjects::Data& obj, const LandType landType) const;
         ImageDataClassSafe* GetTechnoAttachmentImageData(int nFacing, bool bShadow) const;
 
         static const char* IniSection;
@@ -201,22 +204,26 @@ namespace Renderer
     {
     protected:
         bool Visible = false;
-		short IniIndex = -1;
-        void* pObjectData = nullptr;
+        const MapObjects::Data* pObjectData = nullptr;
+        uint64_t objectRevision = 0;
+        uint64_t typeEpoch = 0;
         ObjectType* pType = nullptr;
-        COLORREF HouseColor;
+        RemapColor HouseColor;
     public:
         bool IsVisible();
-        COLORREF GetHouseColor();
-        short GetIniIndex();
+        RemapColor GetHouseColor();
     };
 
     class Building : public Object
     {
     public:
         void Reload(short index);
-        void InitOnPaste(CBuildingDataFS& data, BuildingRenderData& render);
-        CBuildingDataFS* GetData();
+        void InitOnPaste(const CBuildingDataFS& data, BuildingRenderData& render);
+        short Slot = -1; // paste preview has no document slot
+        uint32_t BuildingSeed = 0;
+        uint64_t Placement = UINT64_MAX;
+        RenderPreparation::BuildingGroup<CellDataExtColdData> Group;
+        const CBuildingDataFS* GetData();
         BuildingType* GetType();
         BuildingRenderData* GetRender();
         CellData* GetCellData();
@@ -228,19 +235,29 @@ namespace Renderer
         CellData* pCellData = nullptr;
 	};
 
+    // Lifetime is one DrawMap call. Own the keys, since object storage can move.
+    class FrameHouseColors
+    {
+    public:
+        RemapColor Get(const char* house);
+
+    private:
+        FHashMap<RemapColor> values;
+    };
+
     class Vehicle : public Object
     {
     public:
-        void Reload(short index);
-        CUnitDataFS* GetData();
+        void Reload(short index, FrameHouseColors* colors = nullptr);
+        const CUnitDataFS* GetData();
         VehicleType* GetType();
     };
 
     class Infantry : public Object
     {
     public:
-        void Reload(short index);
-        CInfantryData* GetData();
+        void Reload(short index, FrameHouseColors* colors = nullptr);
+        const MapObjects::Data* GetData();
         void OffsetInfantrySubcell(int& x, int& y, int rampType = 0);
         static void OffsetInfantrySubcell(int& x, int& y, int subcell, int rampType = 0);
         InfantryType* GetType();
@@ -249,11 +266,13 @@ namespace Renderer
     class Aircraft : public Object
     {
     public:
-        void Reload(short index);
-        CAircraftDataFS* GetData();
+        void Reload(short index, FrameHouseColors* colors = nullptr);
+        const CAircraftDataFS* GetData();
         AircraftType* GetType();
     };
 
+    // Type maps are rebuilt on rules/theater changes, independently of map edits.
+    inline uint64_t TypeEpoch = 1;
     inline FHashMap<SmudgeType> SmudgeTypes;
     inline FHashMap<TerrainType> TerrainTypes;
     inline std::unordered_map<WORD, OverlayType> OverlayTypes;

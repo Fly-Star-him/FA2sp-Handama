@@ -3,6 +3,7 @@
 #include "../Body.h"
 
 #include <vector>
+#include "../../../MapObjects/ObjectStore.h"
 
 class MapObjectList
 {
@@ -19,6 +20,10 @@ public:
     bool IsValid() const;
     bool IsVisible() const;
     void Refresh();
+    void BeginPlacement();
+    void EndPlacement();
+    void ObjectChanged(MapObjects::Kind kind, int slot);
+    void InvalidateRows();
     HWND GetHwnd() const;
     operator HWND() const;
 
@@ -33,6 +38,7 @@ private:
 
     struct Row
     {
+        MapObjects::Handle Id;
         int Index = -1;
         ObjectType Type = ObjectType::Infantry;
         int X = -1;
@@ -44,7 +50,7 @@ private:
         FString DisplayName;
         FString TypeID;
         FString House;
-        FString Health;
+        int Health = 0;
     };
 
     enum Column : int
@@ -70,7 +76,15 @@ private:
     void RebuildList();
     void HandleSelection(bool doubleClick);
     void SortByColumn(int column);
-    void AddRow(ObjectType type, int index, const FString& value);
+    using RowKey = std::pair<ObjectType, int>;
+    void UpdateRow(RowKey key);
+    static MapObjects::Kind KindOf(ObjectType type);
+    void PostRefresh();
+    void ApplyChanges();
+    std::map<RowKey, int> m_positions;
+    std::set<RowKey> m_pending;
+    std::optional<std::pair<ObjectType, MapObjects::Handle>> m_selection;
+    bool m_updating = false;
     void UpdateCount();
     FString GetCellText(const Row& row, Column column) const;
     void OpenProperties(int rowIndex);
@@ -87,5 +101,7 @@ private:
     bool m_sortAscending = true;
     bool m_dataDirty = true;
     bool m_refreshPosted = false;
+    bool m_placing = false;
+    UINT_PTR m_releaseTimer = 0;
     WNDPROC m_pOriginalListViewProc = nullptr;
 };

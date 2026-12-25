@@ -1,6 +1,9 @@
 #pragma once
 
+#include "MapFormat.h"
+
 #include <CMapData.h>
+#include "../../MapObjects/Host.h"
 
 #include <unordered_map>
 #include <vector>
@@ -9,6 +12,8 @@
 #include "../../ExtraWindow/CNewTrigger/CNewTrigger.h"
 #include "../../Miscs/Palettes.h"
 #include "../../Helpers/FString.h"
+#include "../../Helpers/CINIOrderTracker.h"
+#include <span>
 
 #define CUSTOM_TILE_START 100000
 
@@ -60,8 +65,9 @@ struct TileBlockExt
     ImageDataClassSafe* pExtraImage = nullptr;
     POINT ExtraOffset{};
     POINT ExtraSize{};
-    TextureResource* pTexture = nullptr;
-    TextureResource* pExtraTexture = nullptr;
+    const Palette* pPalette = nullptr;
+    mutable TextureResource* pTexture = nullptr;
+    mutable unsigned textureGeneration = 0;
 };
 
 enum VertexType : int
@@ -98,67 +104,9 @@ struct VertexHeight
 	static std::set<VertexHeight> GetVerticesFromCells(const std::set<MapCoord>& coords);
 };
 
-class CBuildingDataFS
-{
-public:
-
-    FString House;
-    FString TypeID;
-    FString Health;
-    FString Y;
-    FString X;
-    FString Facing;
-    FString Tag;
-    FString AISellable;
-    FString AIRebuildable;
-    FString PoweredOn;
-    FString Upgrades;
-    FString SpotLight;
-    FString Upgrade1;
-    FString Upgrade2;
-    FString Upgrade3;
-    FString AIRepairable;
-    FString Nominal;
-    bool Deleted = false;
-};
-
-class CUnitDataFS
-{
-public:
-    FString House;
-    FString TypeID;
-    FString Health;
-    FString Y;
-    FString X;
-    FString Facing;
-    FString Status;
-    FString Tag;
-    FString VeterancyPercentage;
-    FString Group;
-    FString IsAboveGround;
-    FString FollowsIndex;
-    FString AutoNORecruitType;
-    FString AutoYESRecruitType;
-    bool Deleted = false;
-};
-
-class CAircraftDataFS
-{
-public:
-    FString House;
-    FString TypeID;
-    FString Health;
-    FString Y;
-    FString X;
-    FString Facing;
-    FString Status;
-    FString Tag;
-    FString VeterancyPercentage;
-    FString Group;
-    FString AutoNORecruitType;
-    FString AutoYESRecruitType;
-    bool Deleted = false;
-};
+using CBuildingDataFS = MapObjects::Data;
+using CUnitDataFS = MapObjects::Data;
+using CAircraftDataFS = MapObjects::Data;
 
 struct LatInfo
 {
@@ -255,6 +203,20 @@ struct BuildingDataExt
         return Foundations != nullptr;
     }
 
+    template<class Visit>
+    void VisitFoundation(Visit&& visit) const
+    {
+        if (Foundations)
+        {
+            for (const auto& block : *Foundations) visit(block.Y, block.X);
+        }
+        else
+        {
+            for (int y = 0; y < Width; ++y)
+                for (int x = 0; x < Height; ++x) visit(x, y);
+        }
+    }
+
     int Width{ 0 };
     int Height{ 0 };
     int RealWidth{ 0 };
@@ -267,7 +229,22 @@ struct BuildingDataExt
 
 struct BuildingRenderData
 {
-    unsigned int HouseColor;
+    void Load(const MapObjects::Data& obj, RemapColor color)
+    {
+        ID = obj.TypeID;
+        HouseColor = color;
+        X = obj.X;
+        Y = obj.Y;
+        Strength = std::clamp(obj.Health, 0, 256);
+        Facing = obj.Facing;
+        PowerUpCount = std::clamp(obj.Upgrades, 0, 3);
+        PowerUp1 = obj.Upgrade1;
+        PowerUp2 = obj.Upgrade2;
+        PowerUp3 = obj.Upgrade3;
+        poweredOn = obj.PoweredOn;
+    }
+
+    RemapColor HouseColor;
     FString ID;
     short X;
     short Y;
@@ -278,31 +255,6 @@ struct BuildingRenderData
     FString PowerUp2;
     FString PowerUp3;
     bool poweredOn;
-};
-
-struct LightingSource
-{
-    float CenterX;
-    float CenterY;
-    int LightVisibility;
-    float LightIntensity;
-    float LightRedTint;
-    float LightGreenTint;
-    float LightBlueTint;
-};
-
-struct LightingSourcePosition
-{
-    int X;
-    int Y;
-    FString BuildingType;
-    bool operator==(const LightingSourcePosition& another) const
-    {
-        return
-            X == another.X &&
-            Y == another.Y &&
-            BuildingType == another.BuildingType;
-    }
 };
 
 struct BaseNodeDataExt
@@ -359,7 +311,7 @@ struct TechnoAttachment
 struct CellDataExtColdData
 {
     std::vector<BaseNodeDataExt> BaseNodes;
-    // first = index of StructureIndexMap, second = index in GetBuildingTypeID 
+    // first = stable building slot, second = building type index
     std::vector<std::pair<short, short>> Structures;
 
     // first = index, second = type 
@@ -390,16 +342,20 @@ struct CellDataExtColdData
         Palette* pPal;
         BaseNodeDataExt* Data;
         Renderer::BuildingType* pType;
-        COLORREF HouseColor;
+        RemapColor HouseColor;
     };
     std::vector<BuildingRenderPart> BuildingRenderParts;
     std::vector<BaseNodeRenderPart> BaseNodeRenderParts;
 
     // paste preview, only valid while a paste operation is previewed
-    const char* PasteInfantry[3] = { nullptr, nullptr, nullptr };
-    const char* PasteBuilding = nullptr;
-    const char* PasteUnit = nullptr;
-    const char* PasteAircraft = nullptr;
+    struct PasteObject
+    {
+        MapObjects::Kind Kind;
+        MapObjects::Data Data;
+        uint64_t Placement;
+        uint32_t BuildingSeed;
+    };
+    std::vector<PasteObject> PasteObjects;
     const char* PasteSmudge = nullptr;
     const char* PasteTerrain = nullptr;
 
@@ -409,9 +365,7 @@ struct CellDataExtColdData
         return BaseNodes.empty() && Structures.empty() && Terrains.empty()
             && Smudges.empty() && SmudgeParts.empty()
             && BuildingRenderParts.empty() && BaseNodeRenderParts.empty()
-            && PasteInfantry[0] == nullptr && PasteInfantry[1] == nullptr
-            && PasteInfantry[2] == nullptr && PasteBuilding == nullptr
-            && PasteUnit == nullptr && PasteAircraft == nullptr
+            && PasteObjects.empty()
             && PasteSmudge == nullptr && PasteTerrain == nullptr;
     }
 
@@ -437,6 +391,11 @@ struct CellDataExtColdData
 
     void Structures_erase(short key)
     {
+        if (!Structures.empty() && Structures.back().first == key)
+        {
+            Structures.pop_back();
+            return;
+        }
         for (auto it = Structures.begin(); it != Structures.end(); ++it) {
             if (it->first == key) {
                 Structures.erase(it);
@@ -467,6 +426,11 @@ struct CellDataExtColdData
 
     void Terrains_erase(short key)
     {
+        if (!Terrains.empty() && Terrains.back().first == key)
+        {
+            Terrains.pop_back();
+            return;
+        }
         for (auto it = Terrains.begin(); it != Terrains.end(); ++it) {
             if (it->first == key) {
                 Terrains.erase(it);
@@ -575,16 +539,12 @@ struct CellDataExt
     bool HasAnim : 1 = false;
     bool HasAnnotation : 1 = false;
 
-    // short is enough: every value written here comes from a CellData short field
-    short RecordMinimapUpdateIndex[3] = { -1 } ;
-    char DamagedFires[8] = { -1 };
-
     // remapable overlay
-    COLORREF RemapableColor = 0x000000ff;
+    RemapColor RemapableColor = RGB(255, 0, 0);
     int CenterBuildingIndex = -1; 
     int NearestCenterCellIndex = -1;
 
-    CellDataExt();
+    CellDataExt() = default;
 };
 
 enum class EIndexType : int {
@@ -602,6 +562,16 @@ public:
     virtual ~HistoryRecord() = default;
 };
 
+struct TerrainRecordView
+{
+    CMapData& map;
+    std::span<CellDataExt> cells;
+    std::span<WORD> overlays;
+    std::span<BYTE> overlayFrames;
+    int overlayStride;
+    bool (*forceBaseTile)(int) = nullptr;
+};
+
 class TerrainRecord : public HistoryRecord {
 public:
     int left = 0;
@@ -613,8 +583,10 @@ public:
     std::vector<BYTE> data;
     bool compressed = false;
 
-    void record(int left, int top, int right, int bottom);
+    void record(int left, int top, int right, int bottom, bool exactGround = false);
+    void record(const TerrainRecordView& view, int left, int top, int right, int bottom, bool exactGround);
     void recover();
+    void recover(const TerrainRecordView& view);
 };
 
 struct MeasurementRecord
@@ -646,19 +618,17 @@ public:
         Measurements = 0x00000800,
         GeometricAnnotation = 0x00001000,
         LocalSize = 0x00002000,
+        MaxPlayers = 0x00004000,
     };
     int recordFlags = 0;
     int recordedFlages = 0;
-    std::vector<FString> BuildingList;
-    std::vector<FString> UnitList;
-    std::vector<FString> AircraftList;
-    std::vector<FString> InfantryList;
-    FMap<FString> TerrainList;
+    bool exactObjectSections = false;
+    INISectionSnapshot objectSections;
+    std::array<MapObjects::Checkpoint, MapObjects::KindCount> objectChanges;
     std::vector<FString> SmudgeList;
     FMap<std::vector<FString>> BasenodeList;
     std::vector<FString> TunnelList;
-    FMap<FString> WaypointList;
-    FMap<FString> CelltagList;
+    std::optional<FString> MaxPlayersValue;
     FMap<FString> AnnotationList;
     FMap<FString> GeometricAnnotationList;
     std::vector<EditedMarks> DrawEditedMarkList;
@@ -671,11 +641,14 @@ public:
 		short height;
 	} bound;
 
-	void record(int recordType);
+	void record(int recordType, bool exactObjects = false);
     void appendRecord(int recordType);
     void recover();
 
     static ObjectRecord* ObjectRecord_HoldingPtr;
+
+private:
+    void RecordChanges(int flags);
 };
 
 class MixedRecord : public HistoryRecord {
@@ -683,7 +656,7 @@ public:
     TerrainRecord terrain;
     ObjectRecord object;
 
-    void record(int left, int top, int right, int bottom, int recordType);
+    void record(int left, int top, int right, int bottom, int recordType, bool exactObjects = false);
     void recover();
 };
 
@@ -721,9 +694,9 @@ public:
         records.insert(records.begin() + index, std::move(data));
     }
 
-    void insert(size_t index, int left, int top, int right, int bottom, int recordType) {
+    void insert(size_t index, int left, int top, int right, int bottom, int recordType, bool exactObjects = false) {
         auto data = std::make_unique<MixedRecord>();
-        data->record(left, top, right, bottom, recordType);
+        data->record(left, top, right, bottom, recordType, exactObjects);
         if (index > records.size()) {
             index = records.size();
         }
@@ -738,6 +711,10 @@ public:
 
     void resize(size_t newSize) {
         records.resize(newSize);
+    }
+
+    void reserve(size_t capacity) {
+        records.reserve(capacity);
     }
 
     void clear() {
@@ -842,11 +819,7 @@ public:
     static void InitializeTileData();
     static void InitializeTileDataInfo();
     static void UpdateTriggers();
-    static FString AddTrigger(std::shared_ptr<Trigger> trigger);
-    static FString AddTrigger(FString id);
     static std::shared_ptr<Trigger> GetTrigger(FString id);
-    static void DeleteTrigger(FString id);
-    static void ReloadTrigger(const FString& id);
     static void CreateRandomGround(int TopX, int TopY, int BottomX, int BottomY, 
         int scale, std::vector<std::pair<std::vector<int>, float>> tiles,
         bool override, bool multiSelection, bool onlyClear = false, bool ignoreLandType = false);
@@ -866,7 +839,7 @@ public:
     static std::vector<BuildingRenderData> BuildingRenderDatasFix;
     static std::vector<OverlayTypeData> OverlayTypeDatas;
     static void UpdateFieldStructureData_Optimized();
-    static void UpdateFieldStructureData_Index(int iniIndex, ppmfc::CString value = "", bool refreshCenter = true);
+
     static void SmoothAll();
     static void SmoothTileAt(int X, int Y, bool gameLAT = false);
     static bool CreateSlopeAt(int x, int y, bool IgnoreMorphable = false, bool considerRamp = false);
@@ -874,8 +847,10 @@ public:
     static void SmoothWater();
     static BuildingPowers GetStructurePower(CBuildingData object);
     static BuildingPowers GetStructurePower(ppmfc::CString value);
-    static void GetBuildingDataByIniID(int bldID, CBuildingData& data);
     static int GetSafeTileIndex(int idx);
+    static bool IsBridgeTerrainTile(int tile);
+    static bool IsBridgeTileSet(int tileSet);
+    static bool IsExtraBridgeOverlay(WORD overlay);
     static int GetSafeSubTileIndex(int tile, int idx);
 	static void AddCellTagExt(const char* lpTag, int dwPos);
 
@@ -980,15 +955,20 @@ public:
     std::unique_ptr<TerrainRecord> MakeTerrainRecord(int left, int top, int right, int bottom);
     static ObjectRecord* MakeObjectRecord(int recordType, bool recordOnce = false);
     static void MakeMixedRecord(int left, int top, int right, int bottom, int recordType);
+    static void CommitHistory(std::unique_ptr<HistoryRecord> record);
+    static void CommitMixedRecord(std::unique_ptr<MixedRecord> record) { CommitHistory(std::move(record)); }
     static void MakePreviewRecord(int left, int top, int right, int bottom);
     static void RestorePreviewRecord();
 
-    static void UpdateFieldStructureData_RedrawMinimap();
-    static void UpdateFieldUnitData_RedrawMinimap();
-    static void UpdateFieldInfantryData_RedrawMinimap();
-    static void UpdateFieldAircraftData_RedrawMinimap();
+    static void RebuildObjectFields(int recordFlags = ObjectRecord::Building | ObjectRecord::Unit |
+        ObjectRecord::Aircraft | ObjectRecord::Infantry, bool infantryFirst = false);
 
     static int GetPlayerLocationCountAtCell(int x, int y);
+    static MapFormat::PlayerStartCells ReadPlayerWaypointCells(CINI& ini);
+    static int GetPlayerWaypointLimit();
+    static int FirstOrdinaryWaypoint();
+    static void RedrawWaypointAt(int packedCell);
+    static void RedrawPlayerWaypoints(const MapFormat::PlayerStartCells* previous = nullptr);
     static int GetBuildingTypeIndex(const FString& ID);
 	static CustomTile* GetCustomTile(int tileIndex);
 	static int GetCustomTileSet(int tileIndex);
@@ -1004,14 +984,6 @@ public:
     static void RemapableOverlay_AddBuilding(int buildingIndex, const MapCoord& center);
     static void RemapableOverlay_RemoveBuilding(int buildingIndex);
 
-    static void GetBuildingDataFS(const char* str, CBuildingDataFS& data);
-    static void GetUnitDataFS(const char* str, CUnitDataFS& data);
-    static void GetAircraftDataFS(const char* str, CAircraftDataFS& data);
-	static void GetInfantryData(const char* str, CInfantryData& data);
-	static CBuildingDataFS& GetBuildingDataFsFromMap(size_t index);
-    static CUnitDataFS& GetUnitDadaFsFromMap(size_t index);
-    static CAircraftDataFS& GetAircraftDataFsFromMap(size_t index);
-    static CInfantryData& GetInfantryDataFromMap(size_t index);
 
     static int OreValue[4];
     static std::vector<LatInfo> Tile_to_lat;
@@ -1022,12 +994,13 @@ public:
     static CellDataExt CellDataExt_FindCell;
     static std::vector<CellDataExt> CellDataExts;
 
-    static std::unordered_map<int, CellDataExtColdData> CellDataExtColds;
     static CellDataExtColdData& GetCold(int index);
     static CellDataExtColdData* GetColdOrNull(int index);
     static void PruneColdIfEmpty(int index);
+    static void ClearColdFields(void (*clearFields)(CellDataExtColdData&));
     static void ClearColds();
     static CellDataExtColdData EmptyCold;
+    static const std::unordered_map<int, CellDataExtColdData>& GetColdEntries();
     //static MapCoord CurrentMapCoord;
     static MapCoord CurrentMapCoordPaste;
     static std::unordered_map<CTileBlockClass*, TileBlockExt> TileBlockDataExt;
@@ -1058,6 +1031,14 @@ public:
     static int WaterBridge;
     static int BridgeSet;
     static int WoodBridgeSet;
+    struct ExtraBridgeSet
+    {
+        int TileSet;
+        WORD OverlayY;
+        WORD OverlayX;
+        FString Name;
+    };
+    static std::vector<ExtraBridgeSet> ExtraBridgeSets;
     static int HeightBase;
     static int ClearSet;
     static int RampBase;
@@ -1065,7 +1046,6 @@ public:
     static Palette Palette_ISO_NoTint;
     static Palette Palette_Shadow;
     static Palette Palette_AlphaImage;
-    static std::vector<std::pair<LightingSourcePosition, LightingSource>> LightingSources;
     static FHashSet LightingBuildingTypes;
     static int AutoShore_ShoreTileSet;
     static int AutoShore_GreenTileSet;
@@ -1076,11 +1056,11 @@ public:
     static int BitmapImporterHeight;
     static float ConditionYellow;
     static float ConditionRed;
-    static bool DeleteBuildingByIniID;
-    static FHashMap<std::shared_ptr<Trigger>> Triggers;
-    static std::vector<short> StructureIndexMap;
+    static const Logic::TriggerTable& Triggers() { return Logic::Current().Triggers(); }
     static std::vector<TubeData> Tubes;
-    static FHashMap<COLORREF> Colors;
+    static RemapColor GetHouseRemapColor(const char* house, const char* colorName = nullptr);
+    static void LoadHouseColors();
+    static FHashMap<RemapColor> Colors;
     static FHashMap<COLORREF> WAETriggerColors;
     static std::unordered_map<int, TileAnimation> TileAnimations;
     // 0 = tem, 1 = sno, 2 = urban, 3 = newurban, 4 = lunar, 5 = desert
@@ -1088,6 +1068,7 @@ public:
     static FHashSet TerrainPaletteBuildings;
     static FHashSet DamagedAsRubbleBuildings;
     static std::unordered_set<int> RedrawExtraTileSets;
+    static std::unordered_set<int> TunnelTileSets;
     static std::unordered_set<int> NoHeightRedrawTileSets;
     static std::unordered_map<int, Palette*> TileSetPalettes;
     static int NewINIFormat;
@@ -1095,11 +1076,6 @@ public:
 
     static constexpr int MAX_MAP_WIDTH_PLUS_HEIGHT = 2048;
     static int GetXPlusYLimit(int mapWidthPlusHeight);
-    static bool IsInMapPreviewRect(int x, int y)
-    {
-        auto pThis = GetExtension();
-        return x >= 0 && y >= 0 && x < pThis->Size.Width && y < pThis->Size.Height;
-    }
 
     static std::vector<WORD> NewOverlay;
     static std::vector<BYTE> NewOverlayData;
@@ -1132,6 +1108,7 @@ public:
     static bool SkipUpdateMinimap;
     static bool IsImportingMap;
     static bool Init_OpenMinimap;
+    static void UpdateExtraLighting();
     static float ExtraUnitLight;
     static float ExtraInfantryLight;
     static float ExtraAircraftLight;
@@ -1139,7 +1116,4 @@ public:
     static std::set<VertexHeight> RampGeneratorAnchors;
     static int RampGeneratorAnchorHeight;
 
-    static std::vector<CUnitDataFS> UnitDatasExt;
-    static std::vector<CAircraftDataFS> AircraftDatasExt;
-    static std::vector<CBuildingDataFS> BuildingDatasExt;
 };

@@ -1,12 +1,9 @@
 #include "CMapGenBridge.h"
+#include "CMapGenPatch.h"
 
 #include <algorithm>
-#include <climits>
-#include <cmath>
-#include <cstdlib>
-#include <map>
+#include <iterator>
 #include <string>
-#include <vector>
 
 #include "../Logger.h"
 #include "../Ext/CMapData/Body.h"
@@ -14,91 +11,25 @@
 
 namespace
 {
-    // FA2's cell coordinates are the transpose of the generator's: the
-    // generator packs [Terrain] keys as X + 1000*Y (X in the low digits) while
-    // FA2 decodes x = value / 1000 (X in the high digits). Both are internally
-    // correct, so exporting has to swap the axes. Everything else in this file
-    // works in FA2 coordinates and goes through these two helpers.
-    constexpr bool kGenXYTransposed = true;
-
-    inline void Fa2ToGen(int ax, int ay, int& gx, int& gy)
+    // RmLandType, in declaration order; the log prints the value and this name.
+    const char* LandTypeName(int land)
     {
-        if (kGenXYTransposed) { gx = ay; gy = ax; }
-        else                  { gx = ax; gy = ay; }
-    }
-
-    // Inverse of Fa2ToGen, undoing the region offset as well: the generator was
-    // asked for a map whose local origin sits at (-dx, -dy).
-    inline void GenToFa2(int gx, int gy, int dx, int dy, int& ax, int& ay)
-    {
-        if (kGenXYTransposed) { ax = gy + dy; ay = gx + dx; }
-        else                  { ax = gx + dx; ay = gy + dy; }
-    }
-
-    // dx / dy are offsets in the generator's own coordinate space.
-    inline MapCell* GenCellAt(RandomMapGenerator& rmg, int ax, int ay, int dx, int dy)
-    {
-        int gx = 0, gy = 0;
-        Fa2ToGen(ax, ay, gx, gy);
-        return rmg.GetCellAt(gx - dx, gy - dy);
-    }
-
-    inline int CeilDiv2(int value)
-    {
-        return (value + 1) / 2;
-    }
-
-    // The generator names every structure it places "Neutral House", but a map
-    // only accepts a house its own [Houses] section actually lists. Pick the
-    // closest match that exists:
-    //   section empty        -> "Neutral"
-    //   has "Neutral House"  -> "Neutral House"
-    //   has "Neutral"        -> "Neutral"
-    //   otherwise            -> the first entry
-    //
-    // [Houses] is index=name (0=Americans, 1=Neutral House, ...) and FA2 treats
-    // the name as the house identity - it looks up the [<name>] section for the
-    // per-house data - so the comparison is on the entries' values.
-    FString ResolveHouseName(CINI& ini)
-    {
-        const char* kNeutralHouse = "Neutral House";
-        const char* kNeutral = "Neutral";
-        const FString fallback = kNeutral;
-
-        INISection* pSection = ini.GetSection("Houses");
-        if (pSection == nullptr || pSection->GetEntities().empty())
-            return fallback;
-
-        bool hasNeutralHouse = false;
-        bool hasNeutral = false;
-        FString first;
-
-        for (const auto& entry : pSection->GetEntities())
+        static const char* const names[] =
         {
-            const char* name = entry.second.GetString();
-            if (name == nullptr || name[0] == '\0')
-                continue;
-
-            if (first.empty())
-                first = name;
-
-            if (_stricmp(name, kNeutralHouse) == 0)
-                hasNeutralHouse = true;
-            else if (_stricmp(name, kNeutral) == 0)
-                hasNeutral = true;
-        }
-
-        if (hasNeutralHouse)
-            return FString(kNeutralHouse);
-        if (hasNeutral)
-            return FString(kNeutral);
-        return first.empty() ? fallback : first;
+            "archipelago", "continent", "team-continent", "inland", "mountain"
+        };
+        return land >= 0 && land < static_cast<int>(std::size(names)) ? names[land] : "?";
     }
 }
 
 MapGenError CMapGenBridge::Run(const MapGenRequest& req,
-                               int ax1, int ay1, int ax2, int ay2)
+                               int ax1, int ay1, int ax2, int ay2,
+                               std::string* failureDetail, std::string* shoreWarning)
 {
+    if (failureDetail)
+        failureDetail->clear();
+    if (shoreWarning)
+        shoreWarning->clear();
     if (CMapData::Instance->MapNotLoaded)
         return MapGenError::NoMap;
 
@@ -147,7 +78,7 @@ MapGenError CMapGenBridge::Run(const MapGenRequest& req,
         // and W' >= max(gw, gh) so |x-y| < W' holds everywhere inside it.
         mapWidth = std::max(gw, gh);
         const int k = mapWidth / 2 + 1;
-        mapHeight = CeilDiv2(2 * k + gw + gh - 2 - mapWidth);
+        mapHeight = (2 * k + gw + gh - 1 - mapWidth) / 2;
         if (mapHeight < 1)
             mapHeight = 1;
 
@@ -164,16 +95,18 @@ MapGenError CMapGenBridge::Run(const MapGenRequest& req,
     if (!CMapGenDataFeed::Apply(rmg))
         return MapGenError::NoTileData;
 
-    // The ore slider drives both knobs the generator has: the tiberium total
-    // (AddTiberium spreads MinTiberium + 0.2*oreDensity*(Max-Min)) and the
-    // 0..3 control that also decides whether gems spawn. Pinning min == max
-    // turns the slider into a direct ore budget; the 55 is halved because a
-    // full slider at the old scale was far too much ore to play on.
+    // Pin the legacy budget to the ore slider. AddTiberium then prices the
+    // smoothed ore and gem fields using the loaded economy rules.
     const int orePercent = std::clamp(req.oreAmount, 0, 100);
 
     RMGSettings settings = rmg.GetSettings();
     settings.MinTiberium = orePercent * 55 / 2;
     settings.MaxTiberium = orePercent * 55 / 2;
+    auto* mapData = CMapDataExt::GetExtension();
+    const int oreValue = mapData->GetOreValue(102,1);
+    const int gemValue = mapData->GetOreValue(27,1);
+    if (oreValue > 0) settings.OreValuePerUnit = oreValue;
+    if (gemValue > 0) settings.GemValuePerUnit = gemValue;
     settings.VegetationMinimums.assign(5, std::clamp(req.vegetation, 0, 100));
     settings.VegetationMaximums.assign(5, std::clamp(req.vegetation, 0, 100));
     rmg.SetSettings(settings);   // must precede RollGlobalOptions()
@@ -183,9 +116,10 @@ MapGenError CMapGenBridge::Run(const MapGenRequest& req,
     cfg.theater = theater;
     cfg.timeOfDay = 1;
     cfg.sizeSlider = 1;          // unused: overrideMapWidth/Height replace CalcMapSize
-    cfg.playerCount = 2;         // unused by the terrain pipeline
+    cfg.playerCount = req.playerCount;
+    cfg.startingArea = req.startingArea;
     cfg.oreDensity = std::clamp(orePercent * 3 / 100, 0, 3);
-    cfg.multiplayer = true;      // only the .map writer reads this
+    cfg.multiplayer = CMapData::Instance->IsMultiOnly();
     cfg.overrideMapWidth = mapWidth;
     cfg.overrideMapHeight = mapHeight;
 
@@ -197,376 +131,91 @@ MapGenError CMapGenBridge::Run(const MapGenRequest& req,
     cfg.randomSeed = static_cast<unsigned>(cfg.global.seed04C);
 
     // The map's own Randomizer. Vanilla pins this to the constant 0 (0x58b770),
-    // which is why the island skeleton never moved; wiring the second seed box
-    // here is what makes the shape follow the seed the user picked.
+    // which is why the island skeleton never moved; the derived terrain seed
+    // makes the shape follow the seed the user picked.
     cfg.mapRngSeed = req.mapSeed;
     cfg.waterAmount = cfg.global.waterAmount;
 
-    Logger::Debug("[MapGen] globalSeed=%08X mapSeed=%08X land=%d water=%d ext=%dx%d\n",
-                  globalSeed, cfg.mapRngSeed, static_cast<int>(cfg.landType),
-                  cfg.waterAmount, mapWidth, mapHeight);
+    // Apply the user's controls after rolling the generator defaults.
+    cfg.global.cliffDensity = std::clamp(req.cliffDensity, 0, 100);
+    cfg.connectivity = std::clamp(req.connectivity, 0, 100);
+    cfg.SetEditorControls(req.slopeDensity, req.vegetation, req.withTech, req.roadDensity);
+    cfg.highwayDensity = MapGenControls::Percent(req.highwayDensity);
+    cfg.surfaceDensity = MapGenControls::Percent(req.surfaceDensity);
+    cfg.wetness = MapGenControls::Percent(req.wetness);
+    if (!req.wholeMap)
+        cfg.editorSelection = {ay1-dx, ax1-dy, ay2-dx, ax2-dy};
+    cfg.waterAmount = MapGenControls::Percent(req.waterAmount);
+    cfg.global.waterAmount = cfg.waterAmount;
 
-    if (!rmg.GenerateMapBody(cfg))
+    // Every control of the editor dialog, verbatim, so a log line is enough to
+    // reproduce a map. Seeds stay decimal: they are the number the seed box
+    // shows and the value the derivation starts from.
+    Logger::Info("[MapGen] start land=%d(%s) theater=%d players=%d area=%d whole=%d tech=%d "
+                 "water=%d cliffs=%d connectivity=%d slopes=%d roads=%d highways=%d "
+                 "ore=%d vegetation=%d surface-density=%d wetness=%d ext=%dx%d seeds global=%u map=%u\n",
+                 static_cast<int>(cfg.landType), LandTypeName(static_cast<int>(cfg.landType)),
+                 theater, req.playerCount, req.startingArea,
+                 req.wholeMap ? 1 : 0, req.withTech ? 1 : 0,
+                 req.waterAmount, req.cliffDensity, req.connectivity, req.slopeDensity,
+                 req.roadDensity, req.highwayDensity, req.oreAmount, req.vegetation,
+                 cfg.surfaceDensity, cfg.wetness, mapWidth, mapHeight, globalSeed, cfg.mapRngSeed);
+
+    const auto generation = rmg.GenerateMap(cfg);
+    if (!generation.Succeeded())
+    {
+        const auto stage = MapGenerationStageName(generation.stage);
+        Logger::Error("[MapGen] generation failed stage=%s reason=%s hard=%d\n",
+                      stage, generation.reason.c_str(), generation.audit.HardErrors());
+        if (failureDetail)
+            *failureDetail = std::string(stage) + ": " + generation.reason;
         return MapGenError::GenFailed;
-
-    Logger::Debug("[MapGen] theater tiles: water=%d shore=%d green=%d\n",
-                  rmg.GetWaterTileIndexDebug(),
-                  rmg.GetShorePiecesDebug(),
-                  rmg.GetGreenTileDebug());
-
-    // The stage order is the retail one; see WinMain.cpp:496-624. It must not
-    // be reordered - each stage's RNG draws depend on the previous ones.
-    if (cfg.landType == RmLandType::Inland || cfg.landType == RmLandType::Mountainous)
-    {
-        if (rmg.GetWaterAmount() != 0)
-            rmg.GenerateSpecialTerrain();
     }
-    else
-    {
-        rmg.GenerateTerrain();
-    }
+    if (generation.terrainAttempt)
+        Logger::Info("[MapGen] recovered generation attempt=%d mapSeed=%08X\n",
+                     generation.terrainAttempt, generation.mapSeed);
 
-    rmg.DecorateWaterTiles();
-    rmg.InitRegions();
-    rmg.MakeRegions();
-    rmg.RecalculateCellAttributes();
-    rmg.CreateStartingPoints();      // consumes RNG; its waypoints are dropped
-    rmg.AddTechBuildings();
-    rmg.AddTiberium();
-    rmg.RecalculateCellAttributes();
-    rmg.RecalculateCellAttributes();
-    rmg.CreateHills();
-    rmg.CreateLATs();
-    rmg.RecalculateCellAttributes();
-    rmg.PruneTerrainTrees();
-    rmg.Cleanup();
-    rmg.Done();
-
-    // ---- write it into the document --------------------------------------
     if (req.wholeMap)
     {
         const int side = CMapData::Instance->Size.Width + CMapData::Instance->Size.Height;
-        ax1 = 1; ay1 = 1;
-        ax2 = side; ay2 = side;
+        ax1 = ay1 = 1;
+        ax2 = ay2 = side;
     }
 
-    // Everything in the selection is wiped before writing: tiles get replaced
-    // right after, but terrain objects, smudges, structures and overlays from
-    // the old map would otherwise survive on top of the new ground.
-    CMapDataExt& map = *CMapDataExt::GetExtension();
-
-    const int recordType = ObjectRecord::RecordType::Terrain
-                         | ObjectRecord::RecordType::Smudge
-                         | ObjectRecord::RecordType::Building
-                         | ObjectRecord::RecordType::Unit
-                         | ObjectRecord::RecordType::Aircraft
-                         | ObjectRecord::RecordType::Infantry;
-    CMapDataExt::MakeMixedRecord(ax1 - 4, ay1 - 4, ax2 + 4, ay2 + 4, recordType);
-
-    // Clear the selection. The object arrays - not the cells - are what ends
-    // up in the saved map, so they are swept by coordinate: a cell that lost
-    // its Terrain/Structure index can still leave an orphaned entry behind,
-    // and that is exactly what made a second Generate leave the old rocks and
-    // buildings sitting under the new terrain.
-    //
-    // Descending, because DeleteXxxData closes the gap in the array and the
-    // remaining entries shift down.
-    auto InRect = [ax1, ay1, ax2, ay2](int x, int y)
+    const auto applied = ApplyGeneratedMap(rmg, req, {ax1, ay1, ax2, ay2, dx, dy}, failureDetail);
+    if (applied == MapGenError::None)
     {
-        return x >= ax1 && x <= ax2 && y >= ay1 && y <= ay2;
-    };
-
-    for (int i = static_cast<int>(map.TerrainDatas.size()) - 1; i >= 0; --i)
-    {
-        const CTerrainData& item = map.TerrainDatas[i];
-        if (InRect(item.X, item.Y))
-            map.DeleteTerrainData(i);
-    }
-
-    for (int i = static_cast<int>(map.SmudgeDatas.size()) - 1; i >= 0; --i)
-    {
-        const CSmudgeData& item = map.SmudgeDatas[i];
-        if (InRect(item.X, item.Y))
-            map.DeleteSmudgeData(i);
-    }
-
-    for (int i = static_cast<int>(map.InfantryDatas.size()) - 1; i >= 0; --i)
-    {
-        const CInfantryData& item = map.InfantryDatas[i];
-        if (InRect(std::atoi(item.X.GetString()), std::atoi(item.Y.GetString())))
-            map.DeleteInfantryData(i);
-    }
-
-    for (int i = static_cast<int>(map.UnitDatas.size()) - 1; i >= 0; --i)
-    {
-        const CUnitData& item = map.UnitDatas[i];
-        if (InRect(std::atoi(item.X.GetString()), std::atoi(item.Y.GetString())))
-            map.DeleteUnitData(i);
-    }
-
-    // Structures and aircraft have no exposed array, so the cell is the only
-    // handle - exactly how FA2sp's own delete hook does it. No range check:
-    // BuildingDatas is never populated, so bounding by its size silently
-    // rejected every index.
-    std::vector<int> doomedBuildings;
-    std::vector<int> doomedAircraft;
-    for (int ay = ay1; ay <= ay2; ++ay)
-    {
-        for (int ax = ax1; ax <= ax2; ++ax)
+        const auto& fallback = generation.fallback;
+        if (fallback.mode != MapFallbackMode::None)
         {
-            if (!map.IsCoordInMap(ax, ay))
-                continue;
-            CellData* cell = map.GetCellAt(ax, ay);
-            if (cell == nullptr)
-                continue;
-
-            if (cell->Structure > -1)
-                doomedBuildings.push_back(cell->Structure);
-            if (cell->Aircraft > -1)
-                doomedAircraft.push_back(cell->Aircraft);
+            const auto mode = MapFallbackModeName(fallback.mode);
+            Logger::Info("[MapGen] fallback=%s stage=%s hard=%d reason=%s\n", mode,
+                         MapGenerationStageName(fallback.rejectedStage), fallback.hardErrors, fallback.reason.c_str());
+            if (failureDetail)
+                *failureDetail = std::string(mode) + "\n" + fallback.reason;
         }
-    }
-
-    auto PurgeDescending = [](std::vector<int>& list, auto&& erase)
-    {
-        std::sort(list.begin(), list.end());
-        list.erase(std::unique(list.begin(), list.end()), list.end());
-        for (auto it = list.rbegin(); it != list.rend(); ++it)
+        int longest = 0;
+        for (const auto& issue : generation.audit.issues)
         {
-            if (*it > -1)
-                erase(*it);
-        }
-    };
-
-    PurgeDescending(doomedBuildings, [&map](int index) { map.DeleteBuildingData(index); });
-    PurgeDescending(doomedAircraft, [&map](int index) { map.DeleteAircraftData(index); });
-
-    // Whatever the engine left pointing at a removed entry gets dropped here,
-    // together with the overlays the new terrain replaces.
-    for (int ay = ay1; ay <= ay2; ++ay)
-    {
-        for (int ax = ax1; ax <= ax2; ++ax)
-        {
-            if (!map.IsCoordInMap(ax, ay))
-                continue;
-            CellData* cell = map.GetCellAt(ax, ay);
-            if (cell == nullptr)
-                continue;
-
-            cell->Structure = -1;
-            cell->Terrain = -1;
-            cell->Smudge = -1;
-            cell->Unit = -1;
-            cell->Aircraft = -1;
-            cell->Infantry[0] = -1;
-            cell->Infantry[1] = -1;
-            cell->Infantry[2] = -1;
-
-            if (cell->Overlay != 0xFF)
-                map.SetNewOverlayAt(ax, ay, 0xFFFF);
-        }
-    }
-
-    int written = 0;
-    std::vector<int> oreCells;   // cells that actually received an ore overlay
-
-    for (int ay = ay1; ay <= ay2; ++ay)
-    {
-        for (int ax = ax1; ax <= ax2; ++ax)
-        {
-            if (!map.IsCoordInMap(ax, ay))
-                continue;
-
-            MapCell* src = GenCellAt(rmg, ax, ay, dx, dy);
-            if (src == nullptr)
-                continue;
-
-            CellData* dst = map.GetCellAt(ax, ay);
-
-            // MapCell::Height is the TMP sub-cell, MapCell::Level is the ground
-            // level. FA2 stores them the other way round in CellData
-            // (TileSubIndex / Height) - do not "fix" this pairing.
-            // 0xFFFF is the engine's "no tile" marker and has to survive: going
-            // through GetSafeTileIndex would clamp it to 0, which is a real
-            // tile, so the empty cells turned into solid ground.
-            const int srcTile = src->IsoTileTypeIndex;
-            dst->TileIndex = (srcTile == 0xFFFF)
-                ? static_cast<unsigned short>(0xFFFF)
-                : static_cast<unsigned short>(CMapDataExt::GetSafeTileIndex(srcTile) & 0xFFFF);
-            dst->TileIndexHiPart = 0;
-            dst->TileSubIndex = static_cast<unsigned char>(src->Height & 0xFF);
-            dst->Height = static_cast<unsigned char>(std::clamp(src->Level, 0, 14));
-            dst->IceGrowth = 0;
-
-            if (req.withOre && src->OverlayTypeIndex > 0)
+            if (issue.hard || issue.code.compare(0, 6, "shore_") != 0) continue;
+            const int x = issue.x + dx, y = issue.y + dy;
+            if (y < ax1 || y > ax2 || x < ay1 || x > ay2) continue;
+            const int slot = rmg.ShoreSlot(issue.tile);
+            Logger::Info("[MapGen] shore-warning code=%s x=%d y=%d slot=%d actual=%d limit=%d\n",
+                         issue.code.c_str(), x, y, slot, issue.actual, issue.expected);
+            if (shoreWarning && slot && issue.code == "shore_geometry_run" && issue.actual > longest)
             {
-                const unsigned ovr = static_cast<unsigned>(src->OverlayTypeIndex);
-                const unsigned char ovrd = static_cast<unsigned char>(src->OverlayData);
-
-                const int pos = map.GetCoordIndex(ax, ay);
-                const int olyPos = ay + ax * CMapDataExt::X_PLUS_Y_LIMIT;
-
-                if (olyPos < static_cast<int>(CMapDataExt::NewOverlay.size()) && pos < map.CellDataCount)
-                {
-                    CMapDataExt::NewOverlay[static_cast<size_t>(olyPos)] = static_cast<WORD>(ovr);
-                    CMapDataExt::NewOverlayData[static_cast<size_t>(olyPos)] = ovrd;
-                    CMapDataExt::CellDataExts[static_cast<size_t>(pos)].NewOverlay = static_cast<WORD>(ovr);
-
-                    dst->Overlay = static_cast<unsigned char>(std::min<unsigned>(ovr, 0xFF));
-                    dst->OverlayData = ovrd;
-                    map.AddTiberium(static_cast<unsigned char>(std::min<unsigned>(ovr, 0xFF)), ovrd);
-                    oreCells.push_back(pos);
-                }
-            }
-
-            map.UpdateMapPreviewAt(ax, ay);
-            ++written;
-        }
-    }
-
-    // ---- ore smoothing ----------------------------------------------------
-    // Only the cells that actually received ore: running this over every
-    // overlay would also reshape rocks and walls. A separate pass is needed
-    // because SmoothTiberium looks at the eight neighbours, and inside the
-    // write loop half of them still hold the old map's ore.
-    for (int pos : oreCells)
-        map.SmoothTiberium(pos);
-
-    // ---- objects ----------------------------------------------------------
-    if (req.withTrees)
-    {
-        for (const MapTerrainObject& tree : rmg.GetTerrainObjects())
-        {
-            if (tree.typeName == nullptr)
-                continue;
-
-            int ax = 0, ay = 0;
-            GenToFa2(tree.coords.X, tree.coords.Y, dx, dy, ax, ay);
-            if (!map.IsCoordInMap(ax, ay))
-                continue;
-            if (ax < ax1 || ax > ax2 || ay < ay1 || ay > ay2)
-                continue;
-
-            map.SetTerrainData(tree.typeName, map.GetCoordIndex(ax, ay));
-        }
-    }
-
-    // [TEMP DIAG] Which tile indices actually landed on the map, and how the
-    // selected rect splits between water / shore / land. Remove once the water
-    // and shoreline generation looks right.
-    {
-        std::map<int, int> histogram;
-        int waterCells = 0;
-        int waterLevelCells = 0;
-        int raisedCells = 0;
-        int mismatched = 0;
-        int sampleX = -1;
-        int sampleY = -1;
-        int sampleSrcTile = 0;
-        int sampleSrcSub = 0;
-        int sampleDstTile = 0;
-        int sampleDstSub = 0;
-        const int waterBase = rmg.GetWaterTileIndexDebug();
-
-        for (int ay = ay1; ay <= ay2; ++ay)
-        {
-            for (int ax = ax1; ax <= ax2; ++ax)
-            {
-                if (!map.IsCoordInMap(ax, ay))
-                    continue;
-                MapCell* cell = GenCellAt(rmg, ax, ay, dx, dy);
-                if (cell == nullptr)
-                    continue;
-                ++histogram[cell->IsoTileTypeIndex];
-                if (cell->IsoTileTypeIndex >= waterBase
-                    && cell->IsoTileTypeIndex < waterBase + 14)
-                    ++waterCells;
-                if (cell->Level > 0)
-                    ++raisedCells;
-                if (cell->IsoTileTypeIndex == 0xFFFF)
-                    ++waterLevelCells;
-
-                // Does what we wrote match what the generator holds?
-                CellData* written = map.GetCellAt(ax, ay);
-                if (written != nullptr)
-                {
-                    const unsigned short wantTile =
-                        static_cast<unsigned short>(cell->IsoTileTypeIndex & 0xFFFF);
-                    const unsigned char wantSub =
-                        static_cast<unsigned char>(cell->Height & 0xFF);
-                    if (written->TileIndex != wantTile || written->TileSubIndex != wantSub)
-                    {
-                        if (mismatched == 0)
-                        {
-                            sampleX = ax;
-                            sampleY = ay;
-                            sampleSrcTile = wantTile;
-                            sampleSrcSub = wantSub;
-                            sampleDstTile = written->TileIndex;
-                            sampleDstSub = written->TileSubIndex;
-                        }
-                        ++mismatched;
-                    }
-                }
+                longest = issue.actual;
+                *shoreWarning = "SH" + std::to_string(slot) + " (" + std::to_string(x) + ","
+                    + std::to_string(y) + ")  " + std::to_string(longest) + " > " + std::to_string(issue.expected);
             }
         }
-
-        std::vector<std::pair<int, int> > top(histogram.begin(), histogram.end());
-        std::sort(top.begin(), top.end(),
-                  [](const std::pair<int, int>& a, const std::pair<int, int>& b)
-                  {
-                      return a.second > b.second;
-                  });
-
-        std::string dump;
-        char one[64];
-        for (size_t i = 0; i < top.size() && i < 12; ++i)
-        {
-            sprintf_s(one, "%d x%d ", top[i].first, top[i].second);
-            dump += one;
-        }
-
-        Logger::Debug("[MapGen] tiles: %s| water(%d..%d)=%d raised=%d empty=%d mismatch=%d@%d,%d(src %d/%d vs dst %d/%d)\n",
-                      dump.c_str(), waterBase, waterBase + 13,
-                      waterCells, raisedCells, waterLevelCells,
-                      mismatched, sampleX, sampleY,
-                      sampleSrcTile, sampleSrcSub, sampleDstTile, sampleDstSub);
+        const TerrainAuditStats& stats = rmg.GetTerrainAuditStats();
+        Logger::Info("[MapGen] done ext=%dx%d cells=%d water=%d shore=%d cliff=%d ramp=%d "
+                     "hard=%d fallback=%d seam=%d\n",
+                     mapWidth, mapHeight, stats.cells, stats.waterCells, stats.shoreCells,
+                     stats.cliffCells, stats.rampCells, generation.audit.HardErrors(),
+                     stats.fallbackPieces, stats.seamFixes);
     }
-
-    if (req.withTech)
-    {
-        // Whatever the generator called the owner, the map has the final say:
-        // an owner it does not list in [Houses] produces a structure FA2 cannot
-        // resolve (and the game drops it on load).
-        const FString houseName = ResolveHouseName(map.INI);
-
-        for (const MapStructure& bld : rmg.GetStructures())
-        {
-            if (bld.typeName == nullptr)
-                continue;
-
-            int ax = 0, ay = 0;
-            GenToFa2(bld.coords.X, bld.coords.Y, dx, dy, ax, ay);
-            if (!map.IsCoordInMap(ax, ay))
-                continue;
-            if (ax < ax1 || ax > ax2 || ay < ay1 || ay > ay2)
-                continue;
-
-            map.SetBuildingData(nullptr, bld.typeName, houseName,
-                                 map.GetCoordIndex(ax, ay), "");
-        }
-    }
-
-    // Terrain objects live in the [Terrain] section, so the field data has to
-    // be rebuilt; structures / units / infantry / aircraft go through their own
-    // rebuilds (the same set FA2sp's own paste and undo paths use). The minimap
-    // is redrawn by the caller once all of them are done.
-    map.UpdateFieldTerrainData(false);
-    CMapDataExt::UpdateFieldStructureData_Optimized();
-    map.UpdateFieldUnitData(false);
-    map.UpdateFieldInfantryData(false);
-    map.UpdateFieldAircraftData(false);
-
-    Logger::Debug("[MapGen] wrote %d cells\n", written);
-    return MapGenError::None;
+    return applied;
 }

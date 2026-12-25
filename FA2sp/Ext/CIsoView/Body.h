@@ -3,7 +3,9 @@
 #include <FA2PP.h>
 
 #include <CIsoView.h>
+#include "../../Miscs/RemapColor.h"
 #include "../FA2Expand.h"
+#include "SoftwareShadow.h"
 #include "../../FA2sp.h"
 #include "../CFinalSunDlg/Body.h"
 #include <unordered_map>
@@ -21,6 +23,7 @@ using namespace Gdiplus;
 
 struct CellData;
 struct CellDataExt;
+struct TileBlockExt;
 struct ImageDataView;
 struct TextureResource;
 class ImageDataClassSafe;
@@ -274,45 +277,45 @@ public:
         int x, int y, int width = -1, int height = -1, BYTE alpha = 255);
     static void BlitTransparentDescNoLock(LPDIRECTDRAWSURFACE7 pic, LPDIRECTDRAWSURFACE7 surface, DDSURFACEDESC2* pDestDesc,
         DDSURFACEDESC2& srcDesc, DDCOLORKEY& srcColorKey, int x, int y, int width = -1, int height = -1, BYTE alpha = 255);
-    static void BlitSHPTransparent(LPDDSURFACEDESC2 lpDesc, int x, int y, ImageDataClassSafe* pd, Palette* newPal = NULL, BYTE alpha = 255, COLORREF houseColor = -1);
+    static void BlitSHPTransparent(LPDDSURFACEDESC2 lpDesc, int x, int y, ImageDataClassSafe* pd, Palette* newPal = NULL, BYTE alpha = 255, RemapColor houseColor = -1);
     static bool SaveImageDataToBMP(ImageDataClassSafe* pd, const char* outputPath);
     static void BlitSHPTransparent(CIsoView* pThis, void* dst, const RECT& window,
         const DDBoundary& boundary, int x, int y, ImageDataClassSafe* pd, Palette* newPal = NULL, 
-        BYTE alpha = 255, COLORREF houseColor = -1, int extraLightType = -1, bool remap = false,
+        BYTE alpha = 255, RemapColor houseColor = -1, int extraLightType = -1, bool remap = false,
         std::vector<char>* objectOverlapMask = nullptr);
     static void DirectXOverlay(int x, int y, ImageDataClassSafe * pd, Renderer::OverlayType* pType,
          CellData* cell, CellDataExt* cellExt, bool isAroundRedrawCell);
     static void DirectXNormal(int x, int y, ImageDataClassSafe* pd, Palette* newPal = NULL,
-        float alpha = 1.0f, COLORREF houseColor = -1, int extraLightType = -1, bool remap = false,
+        float alpha = 1.0f, RemapColor houseColor = -1, int extraLightType = -1, bool remap = false,
         byte stencilHeight = 0xFF, bool useStencilLogic = true);
     static void DirectXBitmap(int x, int y, FString_view name, float alpha = 1.0f, bool isScreenSpace = false);
     static void DirectXFlagOrCelltag(int x, int y, TextureResource* pTexture, float alpha = 1.0f);
     static void DirectXAlphaImage(int x, int y, ImageDataClassSafe* pd);
     static void BlitSHPTransparent_Building(CIsoView* pThis, void* dst, const RECT& window,
         const DDBoundary& boundary, int x, int y, ImageDataClassSafe* pd, Palette* newPal = NULL,
-        BYTE alpha = 255, COLORREF houseColor = -1, bool isRubble = false, bool isTerrain = false);
+        BYTE alpha = 255, RemapColor houseColor = -1, bool isRubble = false, bool isTerrain = false);
     static void DirectXBuilding(int x, int y, ImageDataClassSafe* pd, Palette* newPal = NULL,
-        float alpha = 1.0f, COLORREF houseColor = -1, bool isRubble = false, bool isTerrain = false,
+        float alpha = 1.0f, RemapColor houseColor = -1, bool isRubble = false, bool isTerrain = false,
         byte stencilHeight = 0xFF);       
     static void DirectXBaseNode(int x, int y, ImageDataClassSafe* pd, Palette* newPal = NULL,
-        float alpha = 0.5f, COLORREF houseColor = -1, bool isTerrain = false);
+        float alpha = 0.5f, RemapColor houseColor = -1, bool isTerrain = false);
     static void DirectXShadow(int x, int y, ImageDataClassSafe* pd, byte stencilHeight = 0xFF, bool overlap = false);
     static void BlitSHPTransparent_AlphaImage(CIsoView* pThis, void* dst, const RECT& window,
         const DDBoundary& boundary, int x, int y, ImageDataClassSafe* pd);
     static void BlitTerrain(CIsoView* pThis, void* dst, const RECT& window,
         const DDBoundary& boundary, int x, int y, CTileBlockClass* subTile, Palette* pal, BYTE alpha = 255,
         std::vector<byte>* mask = nullptr, std::vector<byte>* heightMask = nullptr, byte height = 0,
-        std::vector<int>* cellHeightMask = nullptr, int tileSet = -1, std::vector<char>* objectOverlapMask = nullptr);
-    static void DirectXTerrain(int x, int y, CTileBlockClass* subTile, float alpha = 1.0f, char height = -1, bool onlyExtra = false);
-    static void BlitCellHeightMask(std::vector<int>& cellHeightMask, const RECT* window,
+        std::vector<SoftwareShadow::CellHeight>* cellHeightMask = nullptr, int tileSet = -1, std::vector<char>* objectOverlapMask = nullptr);
+    static void DirectXTerrain(int x, int y, CTileBlockClass* subTile, const TileBlockExt& dataExt, float alpha = 1.0f, char height = -1, bool onlyExtra = false);
+    static void BlitCellHeightMask(std::vector<SoftwareShadow::CellHeight>& cellHeightMask, const RECT* window,
         int x, int y, CTileBlockClass* subTile, int height);
     static void BlitText(const std::wstring& text, COLORREF textColor, COLORREF bgColor,
         CIsoView* pThis, void* dst, const RECT& window, const DDBoundary& boundary,
         int x, int y, int fontSize = 20, BYTE alpha = 255, bool bold = false);
     static void MaskShadowPixels(const RECT& window, int x, int y, ImageDataClassSafe* pd,
-        std::vector<char>& mask, std::vector<byte>& heightMask, byte height);
+        SoftwareShadow::Layer layer, std::vector<byte>& mask, std::vector<byte>& heightMask, byte height);
     static void DrawShadowMask(void* dst, const DDBoundary& boundary, const RECT& window, 
-        const std::vector<byte>& mask, const std::vector<byte>& shadowHeightMask, const std::vector<int>& cellHeightMask);
+        const std::vector<byte>& mask, const std::vector<byte>& shadowHeightMask, const std::vector<SoftwareShadow::CellHeight>& cellHeightMask);
     static void ScaleBitmap(CBitmap* pBitmap, int maxSize, COLORREF bgColor, bool removeHalo = true, bool trim = true);
     static HRESULT ScaleSurface(LPDIRECTDRAWSURFACE7* lpSurface, float scaleFactor);
     static bool LoadAndScaleToBitmap(const ImageDataView* pData,
@@ -527,6 +530,11 @@ public:
     static std::unordered_map<MouseCommandRecord, MouseCommandBrush, MouseCommandRecordHash> MouseCommandBrushSizeRecords;
     static MouseCommandRecord LastMouseCommand;
 	static void ChangeBrushSize_OnMouseMove();
+
+    static constexpr int PlaceMorePlayerLocationCommand = 0x28;
+    static void SelectMorePlayerLocation();
+    static void PlaceMorePlayerLocation(int x, int y);
+    static bool CheckPackedCell(int x, int y);
 
     static void BackupCurrentCommand();
     static bool RestoreCurrentCommand();

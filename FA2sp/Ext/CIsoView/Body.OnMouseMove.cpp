@@ -1,4 +1,5 @@
 #include "Body.h"
+#include "../../MapObjects/CellLayers.h"
 #include "../../Miscs/Hooks.INI.h"
 #include "../../FA2sp.h"
 
@@ -9,6 +10,7 @@
 #include "../../Miscs/MultiSelection.h"
 #include "../../Helpers/STDHelpers.h"
 #include "../../Helpers/FString.h"
+#include "../../Helpers/ReferenceIndex.h"
 
 #include "../CLoading/Body.h"
 #include "../CMapData/Body.h"
@@ -160,9 +162,10 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
 	// property brush && delete objects && change owner && delete overlay && delete celltag && modify ore
 	if (pIsoView->BrushSizeX != 1 || pIsoView->BrushSizeY != 1)
     {
-        if (CIsoView::CurrentCommand->Command == 0x17 
-            || CIsoView::CurrentCommand->Command == 0x2 
-            || (CIsoView::CurrentCommand->Command == 1 && CIsoView::CurrentCommand->Type == 7) 
+        const auto command = CIsoView::CurrentCommand->Command;
+        const bool objectBrush = command == 0x17 || command == 0x18 || command == 0x25 || command == 0x2
+            || (command == 1 && CIsoView::CurrentCommand->Type == 7);
+        if (objectBrush
             || (CIsoView::CurrentCommand->Command == 1 && CIsoView::CurrentCommand->Type == 6 && CIsoView::CurrentCommand->Param == 1) 
             || (CIsoView::CurrentCommand->Command == 4 && CIsoView::CurrentCommand->Type == 1) 
             || (CIsoView::CurrentCommand->Command == 4 && CIsoView::CurrentCommand->Type == 4) 
@@ -176,7 +179,14 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
         {
             std::vector<MapCoord> cells;
 
-            if (CIsoViewExt::UsingNewRaiseGround && (CIsoView::CurrentCommand->Command == 11 
+            if (objectBrush)
+            {
+                const MapObjects::BrushBounds area(point.X, point.Y, pIsoView->BrushSizeX, pIsoView->BrushSizeY);
+                for (int gx = area.Left; gx < area.Right; ++gx)
+                    for (int gy = area.Top; gy < area.Bottom; ++gy)
+                        cells.push_back({gx, gy});
+            }
+            else if (CIsoViewExt::UsingNewRaiseGround && (CIsoView::CurrentCommand->Command == 11
                     || CIsoView::CurrentCommand->Command == 12 
                     || CIsoView::CurrentCommand->Command == 15
                 )
@@ -568,7 +578,6 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
         int i = 1;
         int tab = 10;
         auto Map = &CMapData::Instance();
-        auto &mapIni = CINIExt::CurrentDocument();
         MultimapHelper mmh;
         mmh.AddINI(&CINI::Rules());
         mmh.AddINI(&CINIExt::CurrentDocument());
@@ -906,6 +915,22 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
             }
         };
 
+        auto drawRangeLabel = [&](const FString& leftLine, COLORREF color)
+        {
+            if (ExtConfigs::DirectXRendering)
+            {
+                CIsoViewExt::TextOutDirectX(rect.left + tab, rect.top + 10 + lineHeight * leftIndex,
+                                            leftLine, fontSize, RGB(0, 0, 0), (COLORREF)color);
+                leftIndex++;
+            }
+            else
+            {
+                SetBkColor(hDC, color);
+                ::TextOut(hDC, rect.left + tab, rect.top + 10 + lineHeight * leftIndex++, leftLine, leftLine.GetLength());
+                SetBkColor(hDC, 0xFFFFFF);
+            }
+        };
+
         auto drawOtherRange = [&](FString ID, FString objectX, FString objectY, int drawCase, bool isBuilding = false, bool elite = false)
         {
             float range = 0.0f;
@@ -999,18 +1024,7 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
                     YCenter = atoi(objectY);
                 }
                 drawRange(XCenter, YCenter, range, color, isBuilding, objectX, objectY);
-                if (ExtConfigs::DirectXRendering)
-                {
-                    CIsoViewExt::TextOutDirectX(rect.left + tab, rect.top + 10 + lineHeight * leftIndex,
-                                                leftLine, fontSize, RGB(0, 0, 0), (COLORREF)color);
-                    leftIndex++;
-                }
-                else
-                {
-                    SetBkColor(hDC, color);
-                    ::TextOut(hDC, rect.left + tab, rect.top + 10 + lineHeight * leftIndex++, leftLine, leftLine.GetLength());
-                    SetBkColor(hDC, 0xFFFFFF);
-                }
+                drawRangeLabel(leftLine, color);
             }
         };
 
@@ -1071,23 +1085,8 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
 
         if (CIsoView::CurrentCommand->Type == CViewObjectsExt::ObjectTerrainType::Infantry || CIsoView::CurrentCommand->Type == CViewObjectsExt::ObjectTerrainType::Object || CIsoView::CurrentCommand->Type == CViewObjectsExt::ObjectTerrainType::All || CIsoView::CurrentCommand->Type == CViewObjectsExt::ObjectTerrainType::House || bDrawRange)
         {
-            std::vector<int> ids;
-            int index = -1;
-            auto &ini = CMapData::Instance->INI;
-            if (auto pSection = ini.GetSection("Infantry"))
-            {
-                for (auto &pair : pSection->GetEntities())
-                {
-                    index++;
-                    auto atoms = FString::SplitString(pair.second, 4);
-                    int thisY = atoi(atoms[3]);
-                    int thisX = atoi(atoms[4]);
-                    if (point.X == thisX && point.Y == thisY)
-                    {
-                        ids.push_back(index);
-                    }
-                }
-            }
+            const auto& pool = MapObjects::Objects(MapObjects::Kind::Infantry);
+            const auto& ids = pool.AtCell(point.X, point.Y);
             for (auto id : ids)
             {
                 FString line1;
@@ -1112,17 +1111,11 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
                         FString leftLine2;
                         int objThisCount = 0;
 
-                        for (auto &inf : mapIni.GetSection("Infantry")->GetEntities())
+                        for (int slot : pool.Ordered())
                         {
-                            auto atoms = FString::SplitString(inf.second);
-                            if (atoms.size() > 4)
-                            {
-                                if (atoms[0] == object.House)
-                                {
-                                    if (atoms[1] == object.TypeID)
-                                        objThisCount++;
-                                }
-                            }
+                            const auto& item = *pool.At(slot);
+                            if (item.House == object.House && item.TypeID == object.TypeID)
+                                ++objThisCount;
                         }
                         int cost = mmh.GetInteger(object.TypeID, "Cost");
                         FString house = Translations::ParseHouseName(object.House, true);
@@ -1164,10 +1157,8 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
                             veteran = Translations::TranslateOrDefault("ObjectInfo.Veterancy.Elite",
                                                                        "Elite");
 
-                        auto tag = FString::SplitString(mapIni.GetString("Tags", object.Tag));
-                        FString tagName = "";
-                        if (tag.size() > 1)
-                            tagName = tag[1];
+                        const auto tag = Logic::Get<Logic::Tag>(object.Tag);
+                        const auto tagName = tag ? tag->Name : FString{};
 
                         line1.Format(Translations::TranslateOrDefault("ObjectInfo.Infantry.1",
                                                                       "Infantry: %s (%s), ID: %d, Subcell: %s"),
@@ -1219,23 +1210,8 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
         }
         if (CIsoView::CurrentCommand->Type == CViewObjectsExt::ObjectTerrainType::Vehicle || CIsoView::CurrentCommand->Type == CViewObjectsExt::ObjectTerrainType::Object || CIsoView::CurrentCommand->Type == CViewObjectsExt::ObjectTerrainType::All || CIsoView::CurrentCommand->Type == CViewObjectsExt::ObjectTerrainType::House || bDrawRange)
         {
-            std::vector<int> ids;
-            int index = -1;
-            auto &ini = CMapData::Instance->INI;
-            if (auto pSection = ini.GetSection("Units"))
-            {
-                for (auto &pair : pSection->GetEntities())
-                {
-                    index++;
-                    auto atoms = FString::SplitString(pair.second, 4);
-                    int thisY = atoi(atoms[3]);
-                    int thisX = atoi(atoms[4]);
-                    if (point.X == thisX && point.Y == thisY)
-                    {
-                        ids.push_back(index);
-                    }
-                }
-            }
+            const auto& pool = MapObjects::Objects(MapObjects::Kind::Unit);
+            const auto& ids = pool.AtCell(point.X, point.Y);
             for (auto id : ids)
             {
                 FString line1;
@@ -1260,18 +1236,11 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
                         // int objCount = 0;
                         int objThisCount = 0;
 
-                        for (auto &inf : mapIni.GetSection("Units")->GetEntities())
+                        for (int slot : pool.Ordered())
                         {
-                            auto atoms = FString::SplitString(inf.second);
-                            if (atoms.size() > 4)
-                            {
-                                if (atoms[0] == object.House)
-                                {
-                                    // objCount++;
-                                    if (atoms[1] == object.TypeID)
-                                        objThisCount++;
-                                }
-                            }
+                            const auto& item = *pool.At(slot);
+                            if (item.House == object.House && item.TypeID == object.TypeID)
+                                ++objThisCount;
                         }
                         int cost = mmh.GetInteger(object.TypeID, "Cost");
                         FString house = Translations::ParseHouseName(object.House, true);
@@ -1313,10 +1282,8 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
                             veteran = Translations::TranslateOrDefault("ObjectInfo.Veterancy.Elite",
                                                                        "Elite");
 
-                        auto tag = FString::SplitString(mapIni.GetString("Tags", object.Tag));
-                        FString tagName = "";
-                        if (tag.size() > 1)
-                            tagName = tag[1];
+                        const auto tag = Logic::Get<Logic::Tag>(object.Tag);
+                        const auto tagName = tag ? tag->Name : FString{};
 
                         line1.Format(Translations::TranslateOrDefault("ObjectInfo.Vehicle.1",
                                                                       "Vehicle: %s (%s), ID: %d"),
@@ -1368,23 +1335,8 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
         }
         if (CIsoView::CurrentCommand->Type == CViewObjectsExt::ObjectTerrainType::Aircraft || CIsoView::CurrentCommand->Type == CViewObjectsExt::ObjectTerrainType::Object || CIsoView::CurrentCommand->Type == CViewObjectsExt::ObjectTerrainType::All || CIsoView::CurrentCommand->Type == CViewObjectsExt::ObjectTerrainType::House || bDrawRange)
         {
-            std::vector<int> ids;
-            int index = -1;
-            auto &ini = CMapData::Instance->INI;
-            if (auto pSection = ini.GetSection("Aircraft"))
-            {
-                for (auto &pair : pSection->GetEntities())
-                {
-                    index++;
-                    auto atoms = FString::SplitString(pair.second, 4);
-                    int thisY = atoi(atoms[3]);
-                    int thisX = atoi(atoms[4]);
-                    if (point.X == thisX && point.Y == thisY)
-                    {
-                        ids.push_back(index);
-                    }
-                }
-            }
+            const auto& pool = MapObjects::Objects(MapObjects::Kind::Aircraft);
+            const auto& ids = pool.AtCell(point.X, point.Y);
             for (auto id : ids)
             {
                 FString line1;
@@ -1409,18 +1361,11 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
                         // int objCount = 0;
                         int objThisCount = 0;
 
-                        for (auto &inf : mapIni.GetSection("Aircraft")->GetEntities())
+                        for (int slot : pool.Ordered())
                         {
-                            auto atoms = FString::SplitString(inf.second);
-                            if (atoms.size() > 4)
-                            {
-                                if (atoms[0] == object.House)
-                                {
-                                    // objCount++;
-                                    if (atoms[1] == object.TypeID)
-                                        objThisCount++;
-                                }
-                            }
+                            const auto& item = *pool.At(slot);
+                            if (item.House == object.House && item.TypeID == object.TypeID)
+                                ++objThisCount;
                         }
                         int cost = mmh.GetInteger(object.TypeID, "Cost");
                         FString house = Translations::ParseHouseName(object.House, true);
@@ -1461,10 +1406,8 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
                             veteran = Translations::TranslateOrDefault("ObjectInfo.Veterancy.Elite",
                                                                        "Elite");
 
-                        auto tag = FString::SplitString(mapIni.GetString("Tags", object.Tag));
-                        FString tagName = "";
-                        if (tag.size() > 1)
-                            tagName = tag[1];
+                        const auto tag = Logic::Get<Logic::Tag>(object.Tag);
+                        const auto tagName = tag ? tag->Name : FString{};
 
                         line1.Format(Translations::TranslateOrDefault("ObjectInfo.Aircraft.1",
                                                                       "Aircraft: %s (%s), ID: %d"),
@@ -1516,58 +1459,14 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
             FString line4;
             FString line5;
 
+            const auto& pool = MapObjects::Objects(MapObjects::Kind::Building);
             std::vector<int> ids;
-            int index = -1;
-            auto &ini = CMapData::Instance->INI;
-            if (auto pSection = ini.GetSection("Structures"))
-            {
-                bool found = false;
-                for (auto &pair : pSection->GetEntities())
-                {
-                    index++;
-                    auto atoms = FString::SplitString(pair.second, 4);
-                    const int Index = CMapDataExt::GetBuildingTypeIndex(atoms[1]);
-                    const int Y = atoi(atoms[3]);
-                    const int X = atoi(atoms[4]);
-                    const auto &DataExt = CMapDataExt::BuildingDataExts[Index];
-
-                    if (!DataExt.IsCustomFoundation())
-                    {
-                        for (int dx = 0; dx < DataExt.Height; ++dx)
-                        {
-                            for (int dy = 0; dy < DataExt.Width; ++dy)
-                            {
-                                MapCoord coord = {X + dx, Y + dy};
-                                if (CMapDataExt::IsCoordInFullMap(coord.X, coord.Y))
-                                {
-                                    if (coord.X == point.X && coord.Y == point.Y)
-                                    {
-                                        ids.push_back(index);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        for (const auto &block : *DataExt.Foundations)
-                        {
-                            MapCoord coord = {X + block.Y, Y + block.X};
-                            if (CMapDataExt::IsCoordInFullMap(coord.X, coord.Y))
-                            {
-                                if (coord.X == point.X && coord.Y == point.Y)
-                                {
-                                    ids.push_back(index);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            if (auto* cold = CMapDataExt::GetColdOrNull(Map->GetCoordIndex(point.X, point.Y)))
+                for (const auto& [slot, type] : cold->Structures) ids.push_back(slot);
             for (auto id : ids)
             {
                 CBuildingData object;
-                CMapDataExt::GetBuildingDataByIniID(id, object);
+                MapObjects::Read(MapObjects::Kind::Building, id, object);
 
                 if (bDrawRange)
                     displayRanges(object.TypeID, object.X, object.Y, true);
@@ -1590,20 +1489,16 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
                     FString house = Translations::ParseHouseName(object.House, true);
                     int power = CMapDataExt::GetStructurePower(object).TotalPower;
 
-                    for (auto &str : mapIni.GetSection("Structures")->GetEntities())
+                    for (int slot : pool.Ordered())
                     {
-                        auto atoms = FString::SplitString(str.second);
-                        if (atoms.size() > 4)
-                        {
-                            if (atoms[0] == object.House)
-                            {
-                                auto ppower = CMapDataExt::GetStructurePower(str.second);
-                                housePower += ppower.Output;
-                                houseLoad -= ppower.Drain;
-                                if (atoms[1] == object.TypeID)
-                                    objThisCount++;
-                            }
-                        }
+                        const auto& item = *pool.At(slot);
+                        if (item.House != object.House) continue;
+                        CBuildingData building;
+                        MapObjects::ToHost(item, building);
+                        const auto power = CMapDataExt::GetStructurePower(building);
+                        housePower += power.Output;
+                        houseLoad -= power.Drain;
+                        if (item.TypeID == object.TypeID) ++objThisCount;
                     }
 
                     leftLine1.Format(Translations::TranslateOrDefault("ObjectInfo.HouseInfo.House", "House: %s:"), house);
@@ -1662,10 +1557,8 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
 
                     FString house = Translations::ParseHouseName(object.House, true);
 
-                    auto tag = FString::SplitString(mapIni.GetString("Tags", object.Tag));
-                    FString tagName = "";
-                    if (tag.size() > 1)
-                        tagName = tag[1];
+                    const auto tag = Logic::Get<Logic::Tag>(object.Tag);
+                    const auto tagName = tag ? tag->Name : FString{};
 
                     line1.Format(Translations::TranslateOrDefault("ObjectInfo.Structure.1",
                                                                   "Structure: %s (%s), ID: %d"),
@@ -2162,11 +2055,11 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
         if ((CIsoView::CurrentCommand->Type == CViewObjectsExt::ObjectTerrainType::Terrain || CIsoView::CurrentCommand->Type == CViewObjectsExt::ObjectTerrainType::AllTerrain || CIsoView::CurrentCommand->Type == CViewObjectsExt::ObjectTerrainType::All))
         {
             FString line1;
-            int id = cell->Terrain;
-
-            if (id > -1 && id < CMapData::Instance->TerrainDatas.size())
+            const auto& objects = MapObjects::Objects(MapObjects::Kind::Terrain);
+            if (const auto* terrain = objects.At(cell->Terrain))
             {
-                FString name = CMapData::Instance->TerrainDatas[cell->Terrain].TypeID;
+                const int id = objects.Ordinal(cell->Terrain);
+                const auto& name = terrain->TypeID;
                 auto name2 = CViewObjectsExt::QueryUIName(name, true);
                 line1.Format(Translations::TranslateOrDefault("ObjectInfo.Terrain",
                                                               "Terrain: %s (%s), ID: %d"),
@@ -2297,22 +2190,12 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
             FString line1;
 
             FString id = "";
-            if (CMapData::Instance().INI.SectionExists("CellTags"))
-            {
-                char tmp[10];
-                _itoa((point.X * 1000 + point.Y), tmp, 10);
-                id = CMapData::Instance().INI.GetString("CellTags", tmp);
-            }
+            if (const auto* tag = MapObjects::Objects(MapObjects::Kind::CellTag).At(cell->CellTag))
+                id = tag->Tag;
 
             if (id != "")
             {
-                FString name = "MISSING";
-                auto tag = CMapData::Instance().INI.GetString("Tags", id);
-                auto atoms = FString::SplitString(tag);
-                if (atoms.size() > 1)
-                {
-                    name = atoms[1];
-                }
+                const auto name = ExtraWindow::GetTagName(id);
                 line1.Format(Translations::TranslateOrDefault("ObjectInfo.CellTag",
                                                               "Cell Tag: %s, ID: %s"),
                              name, id);
@@ -2333,260 +2216,34 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
         {
             SetTextAlign(hDC, TA_RIGHT);
 
-            if (cell->Waypoint != -1)
+            if (const auto* waypoint = MapObjects::Objects(MapObjects::Kind::Waypoint).At(cell->Waypoint))
             {
-                auto pSection = CINIExt::CurrentDocument->GetSection("Waypoints");
-                auto pWP = pSection->GetKeyAt(cell->Waypoint);
-                auto pVal = pSection->GetValueAt(cell->Waypoint);
-                if (pWP && pVal)
+                const auto* pWP = &waypoint->Key;
                 {
-                    int waypoint = atoi(*pWP);
-                    int WPX = atoi(*pVal) / 1000;
-                    int WPY = atoi(*pVal) % 1000;
-
+                    int WPX = waypoint->X;
+                    int WPY = waypoint->Y;
                     if (point.X == WPX && point.Y == WPY)
                     {
-                        const int offset = 18;
+                        const float radius = Variables::RulesMap.GetSingle("General", "RevealTriggerRadius");
+                        if (radius > 0)
+                        {
+                            // Shift in map space, then let drawRange project at the destination cell height.
+                            const float shift = cell->Height * 0.5f;
+                            const auto color = ExtConfigs::SightRangeBound_Color;
+                            drawRange(WPX - shift, WPY - shift, radius, color, false, "", "");
+                            SetTextAlign(hDC, TA_LEFT);
+                            drawRangeLabel(Translations::TranslateOrDefault("ViewSightRangeInfo", "Sight Range"), color);
+                            SetTextAlign(hDC, TA_RIGHT);
+                        }
+
                         int i = 1;
-                        FString pSrc;
-                        auto process = [](const char *s)
-                        {
-                            int n = 0;
-                            int len = strlen(s);
-                            for (int i = len - 1, j = 1; i >= 0; i--, j *= 26)
-                            {
-                                int c = toupper(s[i]);
-                                if (c < 'A' || c > 'Z')
-                                    return 0;
-                                n += ((int)c - 64) * j;
-                            }
-                            if (n <= 0)
-                                return -1;
-                            return n - 1;
-                        };
-
-                        for (auto &triggerPair : CMapDataExt::Triggers)
-                        {
-                            auto &trigger = triggerPair.second;
-                            bool addEvent = false;
-                            bool addAction = false;
-                            for (auto &thisEvent : trigger->Events)
-                            {
-
-                                auto eventInfos = FString::SplitString(CINI::FAData->GetString(ExtraWindow::GetTranslatedSectionName("EventsRA2"), thisEvent.EventNum, "MISSING,0,0,0,0,MISSING,0,1,0"), 8);
-                                FString paramType[2];
-                                paramType[0] = eventInfos[1];
-                                paramType[1] = eventInfos[2];
-                                std::vector<FString> pParamTypes[2];
-                                pParamTypes[0] = FString::SplitString(CINI::FAData->GetString(ExtraWindow::GetTranslatedSectionName("ParamTypes"), paramType[0], "MISSING,0"));
-                                pParamTypes[1] = FString::SplitString(CINI::FAData->GetString(ExtraWindow::GetTranslatedSectionName("ParamTypes"), paramType[1], "MISSING,0"));
-                                FString thisWp = "-1";
-                                if (thisEvent.Params[0] == "2")
-                                {
-                                    if (pParamTypes[0][1] == "1") // waypoint
-                                    {
-                                        thisWp = thisEvent.Params[1];
-                                        if (thisWp == *pWP)
-                                            addEvent = true;
-                                    }
-                                    if (pParamTypes[1][1] == "1") // waypoint
-                                    {
-                                        thisWp = thisEvent.Params[2];
-                                        if (thisWp == *pWP)
-                                            addEvent = true;
-                                    }
-                                }
-                                else
-                                {
-                                    if (pParamTypes[1][1] == "1") // waypoint
-                                    {
-                                        thisWp = thisEvent.Params[1];
-                                        if (thisWp == *pWP)
-                                            addEvent = true;
-                                    }
-                                }
-                            }
-                            if (addEvent)
-                            {
-                                pSrc.Format(Translations::TranslateOrDefault("ObjectInfo.Waypoint.Event",
-                                                                             "Event: %s (%s)"),
-                                            trigger->Name, trigger->ID);
-                                if (ExtConfigs::DirectXRendering)
-                                {
-                                    TextOutDirectX(drawX, drawY + lineHeight * i, pSrc, fontSize, true, 2);
-                                    i++;
-                                }
-                                else
-                                {
-                                    TextOut(hDC, drawX, drawY + lineHeight * i, pSrc, strlen(pSrc));
-                                    i++;
-                                }
-                                pSrc = "";
-                            }
-
-                            for (auto &thisAction : trigger->Actions)
-                            {
-                                auto actionInfos = FString::SplitString(CINI::FAData->GetString(ExtraWindow::GetTranslatedSectionName("ActionsRA2"), thisAction.ActionNum, "MISSING,0,0,0,0,0,0,0,0,0,MISSING,0,1,0"), 13);
-                                FString thisWp = "-1";
-                                FString paramType[7];
-                                for (int i = 0; i < 7; i++)
-                                    paramType[i] = actionInfos[i + 1];
-
-                                std::vector<FString> pParamTypes[6];
-                                for (int i = 0; i < 6; i++)
-                                    pParamTypes[i] = FString::SplitString(CINI::FAData->GetString(ExtraWindow::GetTranslatedSectionName("ParamTypes"), paramType[i], "MISSING,0"));
-
-                                thisAction.Param7isWP = true;
-                                for (auto &pair : CINI::FAData->GetSection("DontSaveAsWP")->GetEntities())
-                                {
-                                    if (atoi(pair.second) == -atoi(paramType[0]))
-                                        thisAction.Param7isWP = false;
-                                }
-
-                                for (int i = 0; i < 6; i++)
-                                {
-                                    auto &param = pParamTypes[i];
-                                    if (param[1] == "1") // waypoint
-                                    {
-                                        thisWp = thisAction.Params[i];
-                                        if (thisWp == *pWP)
-                                            addAction = true;
-                                    }
-                                }
-                                if (atoi(paramType[6]) > 0 && thisAction.Param7isWP)
-                                {
-                                    thisWp.Format("%d", process(thisAction.Params[6]));
-                                    if (thisWp == *pWP)
-                                        addAction = true;
-                                }
-                            }
-                            if (addAction)
-                            {
-                                pSrc.Format(Translations::TranslateOrDefault("ObjectInfo.Waypoint.Action",
-                                                                             "Action: %s (%s)"),
-                                            trigger->Name, trigger->ID);
-                                if (ExtConfigs::DirectXRendering)
-                                {
-                                    TextOutDirectX(drawX, drawY + lineHeight * i, pSrc, fontSize, true, 2);
-                                    i++;
-                                }
-                                else
-                                {
-                                    TextOut(hDC, drawX, drawY + lineHeight * i, pSrc, strlen(pSrc));
-                                    i++;
-                                }
-                                pSrc = "";
-                            }
-                        }
-
-                        if (auto pSection = CINIExt::CurrentDocument->GetSection("ScriptTypes"))
-                        {
-                            for (auto &pair : pSection->GetEntities())
-                            {
-                                bool add = false;
-
-                                for (int i = 0; i < 50; i++)
-                                {
-                                    char id[10];
-                                    _itoa(i, id, 10);
-                                    auto line = CINIExt::CurrentDocument->GetString(pair.second, id);
-                                    if (line == "")
-                                        continue;
-
-                                    auto app = FString::SplitString(line);
-                                    if (app.size() != 2)
-                                        continue;
-
-                                    auto &actionType = app[0];
-                                    auto paramType = CINI::FAData->GetString(ExtraWindow::GetTranslatedSectionName("ScriptsRA2"), actionType);
-                                    FString param = FString::SplitString(paramType, 1)[1];
-                                    auto scriptParamType = CINI::FAData->GetString(ExtraWindow::GetTranslatedSectionName("ScriptParams"), param);
-                                    auto types = FString::SplitString(scriptParamType, 1);
-                                    bool hasExtra = types.size() >= 4;
-                                    auto &scriptParamA = types[1];
-                                    FString scriptParamB = hasExtra ? types[3] : FString("");
-                                    bool meetAtA = scriptParamA == "1";
-                                    bool meetAtB = scriptParamB == "1";
-                                    if (meetAtA || meetAtB)
-                                    {
-                                        int param = atoi(app[1]);
-                                        if (hasExtra)
-                                        {
-                                            int low = LOWORD(param);
-                                            int high = HIWORD(param);
-                                            if (meetAtA && low == waypoint)
-                                                add = true;
-                                            if (meetAtB && high == waypoint)
-                                                add = true;
-                                        }
-                                        else
-                                        {
-                                            if (meetAtA && param == waypoint)
-                                                add = true;
-                                        }
-                                    }
-                                }
-                                if (add)
-                                {
-                                    pSrc.Format(Translations::TranslateOrDefault("ObjectInfo.Waypoint.Script",
-                                                                                 "Script: %s (%s)"),
-                                                CINIExt::CurrentDocument->GetString(pair.second, "Name"), pair.second);
-                                    if (ExtConfigs::DirectXRendering)
-                                    {
-                                        TextOutDirectX(drawX, drawY + lineHeight * i, pSrc, fontSize, true, 2);
-                                        i++;
-                                    }
-                                    else
-                                    {
-                                        TextOut(hDC, drawX, drawY + lineHeight * i, pSrc, strlen(pSrc));
-                                        i++;
-                                    }
-                                    pSrc = "";
-                                }
-                            }
-                        }
-                        if (auto pSection = CINIExt::CurrentDocument->GetSection("TeamTypes"))
-                        {
-                            auto process = [](const char *s)
-                            {
-                                int n = 0;
-                                int len = strlen(s);
-                                for (int i = len - 1, j = 1; i >= 0; i--, j *= 26)
-                                {
-                                    int c = toupper(s[i]);
-                                    if (c < 'A' || c > 'Z')
-                                        return 0;
-                                    n += ((int)c - 64) * j;
-                                }
-                                if (n <= 0)
-                                    return -1;
-                                return n - 1;
-                            };
-                            for (auto &pair : pSection->GetEntities())
-                            {
-                                auto wp = CINIExt::CurrentDocument->GetString(pair.second, "Waypoint");
-                                auto wp2 = CINIExt::CurrentDocument->GetString(pair.second, "TransportWaypoint");
-
-                                if (process(wp) == atoi(*pWP) 
-                                || (process(wp2) == atoi(*pWP) && CINIExt::CurrentDocument->GetBool(pair.second, "UseTransportOrigin")))
-                                {
-                                    pSrc.Format(Translations::TranslateOrDefault("ObjectInfo.Waypoint.Team",
-                                                                                 "Team: %s (%s)"),
-                                                CINIExt::CurrentDocument->GetString(pair.second, "Name"), pair.second);
-                                    if (ExtConfigs::DirectXRendering)
-                                    {
-                                        TextOutDirectX(drawX, drawY + lineHeight * i, pSrc, fontSize, true, 2);
-                                        i++;
-                                    }
-                                    else
-                                    {
-                                        TextOut(hDC, drawX, drawY + lineHeight * i, pSrc, strlen(pSrc));
-                                        i++;
-                                    }
-                                    pSrc = "";
-                                }
-                            }
-                        }
+                        MapReferences::Waypoints{}.VisitLabels(*pWP, [&](const FString& text, const FString&) {
+                            const int lineY = drawY + lineHeight * i++;
+                            if (ExtConfigs::DirectXRendering)
+                                TextOutDirectX(drawX, lineY, text, fontSize, true, 2);
+                            else
+                                TextOut(hDC, drawX, lineY, text, static_cast<int>(text.size()));
+                        });
                     }
                 }
             }
@@ -2651,17 +2308,9 @@ void CIsoViewExt::DrawMouseMove(HDC hDC, const RECT &rect)
                     }
                     else
                     {
-                        auto tag = FString::SplitString(CINIExt::CurrentDocument->GetString("Tags", currentTag));
-                        if (tag.size() > 1)
-                            currentTag.Format("%s (%s)", currentTag, tag[1]);
-                        else
-                            currentTag.Format("%s", currentTag);
+                        if (auto tag = Logic::Get<Logic::Tag>(currentTag)) currentTag = tag->DisplayName;
                     }
-                    auto tag = FString::SplitString(CINIExt::CurrentDocument->GetString("Tags", newTag));
-                    if (tag.size() > 1)
-                        newTag.Format("%s (%s)", newTag, tag[1]);
-                    else
-                        newTag.Format("%s", newTag);
+                    if (auto tag = Logic::Get<Logic::Tag>(newTag)) newTag = tag->DisplayName;
 
                     line1.Format(Translations::TranslateOrDefault("DragAttachTag",
                                                                   "Tag: %s -> %s"),

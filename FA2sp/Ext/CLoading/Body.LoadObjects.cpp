@@ -1,10 +1,13 @@
 #include "Body.h"
+#include "AssetLookup.h"
+#include "BuildingAnimationData.h"
 
 #include <CINI.h>
 #include <CMixFile.h>
 #include <iostream>
 #include <fstream>
 #include "../../Miscs/VoxelDrawer.h"
+#include "../../Miscs/SHPFrame.h"
 #include "../../Miscs/Palettes.h"
 #include "../../FA2sp.h"
 #include "../../Algorithms/Matrix3D.h"
@@ -45,10 +48,6 @@ std::unordered_map<WORD, WORD> CLoadingExt::OverlayDataLimits;
 int CLoadingExt::TallestBuildingHeight = 0;
 bool CLoadingExt::ObjectsNeedReloaded = true;
 FHashSet CLoadingExt::NotFoundFiles;
-std::unordered_map<std::string, std::vector<unsigned char>> CLoadingExt::g_cache[2];
-std::unordered_map<std::string, uint64_t> CLoadingExt::g_cacheTime[2];
-uint64_t CLoadingExt::g_lastCleanup = 0;
-
 FHashMap<std::unique_ptr<ImageDataClassSafe>> CLoadingExt::CurrentFrameImageDataMap;
 FHashMap<std::unique_ptr<ImageDataClassSafe>> CLoadingExt::ImageDataMap;
 FHashMap<std::vector<std::unique_ptr<ImageDataClassSafe>>> CLoadingExt::BuildingClipsImageDataMap;
@@ -61,21 +60,26 @@ std::vector<std::unique_ptr<ImageDataClassSafe>> CLoadingExt::DamageFires;
 
 FHashMap<std::set<int>> CLoadingExt::LoadedTilts;
 
-const float PI = 3.1415927f;
+constexpr float quarterTurn = 3.1415927f / 2.0f;
+constexpr float commonRampPitch = 0.37238854f;
+constexpr float steepRampPitch = 0.51163477f;
+constexpr int defaultVoxelFireAngle = 8;
+
+// The editor uses the angles for sprite offsets. The DLL uses the slope index for the draw matrix.
 std::vector<TiltType> CLoadingExt::TiltTypes{
-	{0.0f, 0.0f},
-	{0.387597f, PI / 4.0f * 4.0f},
-	{0.387597f, PI / 4.0f * 6.0f},
-	{0.387597f, PI / 4.0f * 0.0f},
-	{0.387597f, PI / 4.0f * 2.0f},
-	{0.281035f, PI / 4.0f * 5.0f},
-	{0.281035f, PI / 4.0f * 7.0f},
-	{0.281035f, PI / 4.0f * 1.0f},
-	{0.281035f, PI / 4.0f * 3.0f},
-	{0.523599f, PI / 4.0f * 5.0f},
-	{0.523599f, PI / 4.0f * 7.0f},
-	{0.523599f, PI / 4.0f * 1.0f},
-	{0.523599f, PI / 4.0f * 3.0f},
+	{0.0f, 0.0f, 0},
+	{commonRampPitch, quarterTurn * 2.0f, 1},
+	{commonRampPitch, quarterTurn * 3.0f, 2},
+	{commonRampPitch, 0.0f, 3},
+	{commonRampPitch, quarterTurn, 4},
+	{commonRampPitch, quarterTurn * 2.5f, 5},
+	{commonRampPitch, quarterTurn * 3.5f, 6},
+	{commonRampPitch, quarterTurn * 0.5f, 7},
+	{commonRampPitch, quarterTurn * 1.5f, 8},
+	{steepRampPitch, quarterTurn * 2.5f, 13},
+	{steepRampPitch, quarterTurn * 3.5f, 14},
+	{steepRampPitch, quarterTurn * 0.5f, 15},
+	{steepRampPitch, quarterTurn * 1.5f, 16},
 };
 
 namespace fs = std::filesystem;
@@ -308,7 +312,8 @@ void CLoadingExt::LoadObjects(const FString& ID, GameObjectType eItemType)
 
 	if (eItemType == CLoadingExt::GameObjectType::Unknown)
 		eItemType = GetItemType(ID);
-	if (eItemType != CLoadingExt::GameObjectType::Unknown)
+	AssetLookup::Batch assets;
+	if (eItemType != CLoadingExt::GameObjectType::Unknown && AssetLookup::Verbose())
 		Logger::Debug("CLoadingExt::LoadObjects loading: %s\n", ID);
 
 	switch (eItemType)
@@ -361,11 +366,14 @@ void CLoadingExt::ClearItemTypes(bool releaseNonsurfaces)
 {
 	if (releaseNonsurfaces)
 	{
+		AssetLookup::Invalidate();
 		ObjectTypes.clear();
 		LoadedObjects.clear();
 		LoadedPreviewObjects.clear();
 		LoadedOverlays.clear();
 		SwimableInfantries.clear();
+		// Tile records borrow extra images and palettes owned by this batch.
+		CMapDataExt::TileBlockDataExt.clear();
 		ImageDataMap.clear();
 		AvailableFacings.clear();
 		ExtTilts.clear();
@@ -385,6 +393,7 @@ void CLoadingExt::ClearItemTypes(bool releaseNonsurfaces)
 		Renderer::SmudgeTypes.clear();
 		Renderer::TerrainTypes.clear();
 		Renderer::OverlayTypes.clear();
+		++Renderer::TypeEpoch;
 		Renderer::BuildingTypes.clear();
 		Renderer::InfantryTypes.clear();
 		Renderer::VehicleTypes.clear();
@@ -616,7 +625,14 @@ static FString GetFinalLoopAnim(const FString& image)
 void CLoadingExt::LoadBuilding(const FString& ID)
 {
 	if (auto itr = Renderer::BuildingTypes.find(ID); itr != Renderer::BuildingTypes.end())
+	{
 		itr->second.InvalidateCachedBundles();
+		if (!IsLoadingObjectView && itr->second.Animations)
+		{
+			itr->second.Animations->ReleaseTextures();
+			itr->second.Animations.reset();
+		}
+	}
 
 	if (IsLoadingObjectView)
 	{
@@ -634,7 +650,9 @@ void CLoadingExt::LoadBuilding(const FString& ID)
 
 void CLoadingExt::LoadBuilding_Normal(const FString& ID, bool loadAsGarrisonDamaged)
 {
+	BuildingAnimation::Loader animation(ID, loadAsGarrisonDamaged ? GBIN_GARRISONDAMAGED : GBIN_NORMAL);
 	FString ArtID = GetArtID(ID);
+	const bool useDepthBuffer = CINI::Art->GetBool(ArtID, "UseBuffer");
 	FString ImageID = GetBuildingFileID(ID);
 	FString CurrentLoadingAnim;
 	bool bHasShadow = !Variables::RulesMap.GetBool(ID, "NoShadow") && CINI::Art->GetBool(ArtID, "Shadow", true);
@@ -694,7 +712,7 @@ void CLoadingExt::LoadBuilding_Normal(const FString& ID, bool loadAsGarrisonDama
 
 	auto loadSingleFrameShape = [&](FString name, int nFrame = 0, int deltaX = 0, 
 		int deltaY = 0, FString customPal = "", bool shadow = false, int forceNewTheater = -1,
-		bool isBib = false) -> bool
+		bool isBib = false, const FString* animationID = nullptr) -> bool
 	{
 		bool applyNewTheater = CINI::Art->GetBool(name, "NewTheater");
 		int opacity = 255 - CINI::Art->GetInteger(name, "Translucency") * 256 / 100;
@@ -781,11 +799,15 @@ void CLoadingExt::LoadBuilding_Normal(const FString& ID, bool loadAsGarrisonDama
 			isBib ? 1000000000 : CINI::Art->GetInteger(ArtID, CurrentLoadingAnim + "ZAdjust"),
 			isBib ? -1000000000 : CINI::Art->GetInteger(ArtID, CurrentLoadingAnim + "YSort"), false, opacity, thisPal == nullptr);
 
-		if (shadow && ExtConfigs::InGameDisplay_Shadow)
+		const bool hasBody = pBuffer != nullptr;
+		const bool drawShadow = shadow && bHasShadow && ExtConfigs::InGameDisplay_Shadow;
+		if (drawShadow)
 		{
 			CLoadingExt::LoadSHPFrameSafe(nFrame + header.FrameCount / 2, 1, &pBuffer, header);
 			UnionSHP_Add(pBuffer, header.Width, header.Height, deltaX, deltaY, false, true);
 		}
+		if (animationID && hasBody)
+			animation.Record(*animationID, header, thisPal ? thisPal : mainPalette, shadow, drawShadow && pBuffer);
 
 		return true;
 	};
@@ -815,7 +837,7 @@ void CLoadingExt::LoadBuilding_Normal(const FString& ID, bool loadAsGarrisonDama
 					deltaY += CINI::Art->GetInteger(ArtID, animkey + "Y");
 				}
 
-				loadSingleFrameShape(anim, nStartFrame, deltaX, deltaY, customPal, CINI::Art->GetBool(anim, "Shadow"));
+				loadSingleFrameShape(anim, nStartFrame, deltaX, deltaY, customPal, CINI::Art->GetBool(anim, "Shadow"), -1, false, &anim);
 			}
 		}
 	};
@@ -890,7 +912,7 @@ void CLoadingExt::LoadBuilding_Normal(const FString& ID, bool loadAsGarrisonDama
 			hasTranspaernt = true;
 
 	UnionSHP_GetAndClear(pBuffer, &width, &height, false, false, true,
-		hasTranspaernt ? &pOpacityBuffer : nullptr, palette);
+		hasTranspaernt ? &pOpacityBuffer : nullptr, palette, animation.HasLayers() ? &animation : nullptr);
 
 	FString DictNameShadow;
 	unsigned char* pBufferShadow{ 0 };
@@ -904,7 +926,7 @@ void CLoadingExt::LoadBuilding_Normal(const FString& ID, bool loadAsGarrisonDama
 		TurName.MakeLower();
 		FString BarlName = TurName.ends_with("tur") ? STDHelpers::ReplaceEnding(TurName, "tur", "barl") : ID + "barl";
 		bool hasBarl = false;
-		int fireAngle = Variables::RulesMap.GetInteger(ID, "FireAngle", 10);
+		int fireAngle = Variables::RulesMap.GetInteger(ID, "FireAngle", defaultVoxelFireAngle);
 
 		if (!VoxelDrawer::IsVPLLoaded())
 			VoxelDrawer::LoadVPLFile("voxels.vpl");
@@ -918,7 +940,7 @@ void CLoadingExt::LoadBuilding_Normal(const FString& ID, bool loadAsGarrisonDama
 
 		FString VXLName = BarlName + ".vxl";
 		FString HVAName = BarlName + ".hva";
-		if (VoxelDrawer::LoadVXLFile(VXLName))
+		if (VoxelDrawer::LoadVXLFile(VXLName, useDepthBuffer))
 		{
 			if (VoxelDrawer::LoadHVAFile(HVAName))
 			{
@@ -935,7 +957,7 @@ void CLoadingExt::LoadBuilding_Normal(const FString& ID, bool loadAsGarrisonDama
 
 		VXLName = TurName + ".vxl";
 		HVAName = TurName + ".hva";
-		if (VoxelDrawer::LoadVXLFile(VXLName))
+		if (VoxelDrawer::LoadVXLFile(VXLName, useDepthBuffer))
 		{
 			if (VoxelDrawer::LoadHVAFile(HVAName))
 			{
@@ -1012,6 +1034,7 @@ void CLoadingExt::LoadBuilding_Normal(const FString& ID, bool loadAsGarrisonDama
 				pAlphaImage = GameCreateArray<unsigned char>(width * height);
 				memcpy(pAlphaImage, pOpacityBuffer, width * height);
 			}
+			animation.AddTurret(i, facings, palette);
 			UnionSHP_GetAndClear(pImage, &width1, &height1, false, false, false, 
 				hasTranspaernt ? &pAlphaImage : nullptr, palette);
 			DictName.Format(loadAsGarrisonDamaged ? "%s\233%d\233GARRISONDAMAGED" : "%s\233%d", ID, i);
@@ -1037,7 +1060,7 @@ void CLoadingExt::LoadBuilding_Normal(const FString& ID, bool loadAsGarrisonDama
 		int idleFrames = Variables::RulesMap.GetInteger(ID, "TurretAnim.IdleFrames", 1);
 
 		bool hasBarl = false;
-		int fireAngle = Variables::RulesMap.GetInteger(ID, "FireAngle", 10);
+		int fireAngle = Variables::RulesMap.GetInteger(ID, "FireAngle", defaultVoxelFireAngle);
 		std::vector<unsigned char*> pBarlImages;
 		std::vector<VoxelRectangle> barlrect;
 		if (Variables::RulesMap.GetBool(ID, "BarrelAnimIsVoxel"))
@@ -1050,7 +1073,7 @@ void CLoadingExt::LoadBuilding_Normal(const FString& ID, bool loadAsGarrisonDama
 			FString VXLName = BarlName + ".vxl";
 			FString HVAName = BarlName + ".hva";
 
-			if (VoxelDrawer::LoadVXLFile(VXLName))
+			if (VoxelDrawer::LoadVXLFile(VXLName, useDepthBuffer))
 			{
 				if (VoxelDrawer::LoadHVAFile(HVAName))
 				{
@@ -1122,6 +1145,7 @@ void CLoadingExt::LoadBuilding_Normal(const FString& ID, bool loadAsGarrisonDama
 				pAlphaImage = GameCreateArray<unsigned char>(width * height);
 				memcpy(pAlphaImage, pOpacityBuffer, width * height);
 			}
+			animation.AddTurret(i, facings, palette);
 			UnionSHP_GetAndClear(pImage, &width1, &height1, false, false, false,
 				hasTranspaernt ? &pAlphaImage : nullptr, palette);
 
@@ -1162,7 +1186,9 @@ void CLoadingExt::LoadBuilding_Normal(const FString& ID, bool loadAsGarrisonDama
 
 void CLoadingExt::LoadBuilding_Damaged(const FString& ID, bool loadAsRubble)
 {
+	BuildingAnimation::Loader animation(ID, loadAsRubble ? GBIN_RUBBLE : GBIN_DAMAGED);
 	FString ArtID = GetArtID(ID);
+	const bool useDepthBuffer = CINI::Art->GetBool(ArtID, "UseBuffer");
 	FString ImageID = GetBuildingFileID(ID);
 	FString CurrentLoadingAnim;
 	bool bHasShadow = !Variables::RulesMap.GetBool(ID, "NoShadow") && CINI::Art->GetBool(ArtID, "Shadow", true);
@@ -1220,7 +1246,7 @@ void CLoadingExt::LoadBuilding_Damaged(const FString& ID, bool loadAsRubble)
 
 	auto loadSingleFrameShape = [&](FString name, int nFrame = 0, int deltaX = 0,
 		int deltaY = 0, FString customPal = "", bool shadow = false, int forceNewTheater = -1,
-		bool isBib = false) -> bool
+		bool isBib = false, const FString* animationID = nullptr) -> bool
 	{
 			bool applyNewTheater = CINI::Art->GetBool(name, "NewTheater");
 			int opacity = 255 - CINI::Art->GetInteger(name, "Translucency") * 256 / 100;
@@ -1306,11 +1332,15 @@ void CLoadingExt::LoadBuilding_Damaged(const FString& ID, bool loadAsRubble)
 			isBib ? 1000000000 : CINI::Art->GetInteger(ArtID, CurrentLoadingAnim + "ZAdjust"),
 			isBib ? -1000000000 : CINI::Art->GetInteger(ArtID, CurrentLoadingAnim + "YSort"), false, opacity, thisPal == nullptr);
 
-		if (shadow && ExtConfigs::InGameDisplay_Shadow)
+		const bool hasBody = pBuffer != nullptr;
+		const bool drawShadow = shadow && bHasShadow && ExtConfigs::InGameDisplay_Shadow;
+		if (drawShadow)
 		{
 			CLoadingExt::LoadSHPFrameSafe(nFrame + header.FrameCount / 2, 1, &pBuffer, header);
 			UnionSHP_Add(pBuffer, header.Width, header.Height, deltaX, deltaY, false, true);
 		}
+		if (animationID && hasBody)
+			animation.Record(*animationID, header, thisPal ? thisPal : mainPalette, shadow, drawShadow && pBuffer);
 
 		return true;
 	};
@@ -1351,7 +1381,7 @@ void CLoadingExt::LoadBuilding_Damaged(const FString& ID, bool loadAsRubble)
 				deltaY += CINI::Art->GetInteger(ArtID, animkey + "Y");
 			}
 
-			loadSingleFrameShape(anim, nStartFrame, deltaX, deltaY, customPal, CINI::Art->GetBool(anim, "Shadow"));
+			loadSingleFrameShape(anim, nStartFrame, deltaX, deltaY, customPal, CINI::Art->GetBool(anim, "Shadow"), -1, false, &anim);
 		}
 	};
 
@@ -1410,7 +1440,7 @@ void CLoadingExt::LoadBuilding_Damaged(const FString& ID, bool loadAsRubble)
 			hasTranspaernt = true;
 
 	UnionSHP_GetAndClear(pBuffer, &width, &height, false, false, true,
-		hasTranspaernt ? &pOpacityBuffer : nullptr, palette);
+		hasTranspaernt ? &pOpacityBuffer : nullptr, palette, animation.HasLayers() ? &animation : nullptr);
 
 	FString DictNameShadow;
 	unsigned char* pBufferShadow{ 0 };
@@ -1423,7 +1453,7 @@ void CLoadingExt::LoadBuilding_Damaged(const FString& ID, bool loadAsRubble)
 		FString TurName = Variables::RulesMap.GetString(ID, "TurretAnim", ID + "TUR");
 		TurName.MakeLower();
 		FString BarlName = TurName.ends_with("tur") ? STDHelpers::ReplaceEnding(TurName, "tur", "barl") : ID + "barl";
-		int fireAngle = Variables::RulesMap.GetInteger(ID, "FireAngle", 10);
+		int fireAngle = Variables::RulesMap.GetInteger(ID, "FireAngle", defaultVoxelFireAngle);
 		bool hasBarl = false;
 
 		if (!VoxelDrawer::IsVPLLoaded())
@@ -1438,7 +1468,7 @@ void CLoadingExt::LoadBuilding_Damaged(const FString& ID, bool loadAsRubble)
 
 		FString VXLName = BarlName + ".vxl";
 		FString HVAName = BarlName + ".hva";
-		if (VoxelDrawer::LoadVXLFile(VXLName))
+		if (VoxelDrawer::LoadVXLFile(VXLName, useDepthBuffer))
 		{
 			if (VoxelDrawer::LoadHVAFile(HVAName))
 			{
@@ -1455,7 +1485,7 @@ void CLoadingExt::LoadBuilding_Damaged(const FString& ID, bool loadAsRubble)
 
 		VXLName = TurName + ".vxl";
 		HVAName = TurName + ".hva";
-		if (VoxelDrawer::LoadVXLFile(VXLName))
+		if (VoxelDrawer::LoadVXLFile(VXLName, useDepthBuffer))
 		{
 			if (VoxelDrawer::LoadHVAFile(HVAName))
 			{
@@ -1530,6 +1560,7 @@ void CLoadingExt::LoadBuilding_Damaged(const FString& ID, bool loadAsRubble)
 				memcpy(pAlphaImage, pOpacityBuffer, width * height);
 			}
 
+			animation.AddTurret(i, facings, palette);
 			UnionSHP_GetAndClear(pImage, &width1, &height1, false, false, false,
 				hasTranspaernt ? &pAlphaImage : nullptr, palette);
 			if (loadAsRubble)
@@ -1564,7 +1595,7 @@ void CLoadingExt::LoadBuilding_Damaged(const FString& ID, bool loadAsRubble)
 		int idleFrames = Variables::RulesMap.GetInteger(ID, "TurretAnim.IdleFrames", 1);
 
 		bool hasBarl = false;
-		int fireAngle = Variables::RulesMap.GetInteger(ID, "FireAngle", 10);
+		int fireAngle = Variables::RulesMap.GetInteger(ID, "FireAngle", defaultVoxelFireAngle);
 		std::vector<unsigned char*> pBarlImages;
 		std::vector<VoxelRectangle> barlrect;
 		if (Variables::RulesMap.GetBool(ID, "BarrelAnimIsVoxel"))
@@ -1577,7 +1608,7 @@ void CLoadingExt::LoadBuilding_Damaged(const FString& ID, bool loadAsRubble)
 			FString VXLName = BarlName + ".vxl";
 			FString HVAName = BarlName + ".hva";
 
-			if (VoxelDrawer::LoadVXLFile(VXLName))
+			if (VoxelDrawer::LoadVXLFile(VXLName, useDepthBuffer))
 			{
 				if (VoxelDrawer::LoadHVAFile(HVAName))
 				{
@@ -1647,6 +1678,7 @@ void CLoadingExt::LoadBuilding_Damaged(const FString& ID, bool loadAsRubble)
 				pAlphaImage = GameCreateArray<unsigned char>(width * height);
 				memcpy(pAlphaImage, pOpacityBuffer, width * height);
 			}
+			animation.AddTurret(i, facings, palette);
 			UnionSHP_GetAndClear(pImage, &width1, &height1, false, false, false,
 				hasTranspaernt ? &pAlphaImage : nullptr, palette);
 
@@ -2155,6 +2187,7 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 {
 	LoadInsignia(ID);
 	FString ArtID = GetArtID(ID);
+	const bool useDepthBuffer = CINI::Art->GetBool(ArtID, "UseBuffer");
 	FString ImageID = GetVehicleOrAircraftFileID(ID);
 	bool bHasTurret = Variables::RulesMap.GetBool(ID, "Turret");
 	bool bHasShadow = !Variables::RulesMap.GetBool(ID, "NoShadow");
@@ -2173,6 +2206,11 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 	if (CINI::Art->GetBool(ArtID, "Voxel")) // As VXL
 	{
 		AvailableFacings[ID] = facings;
+		// The browser requests only the flat, quarter-turn image. Restrict ALL
+		// stages before rasterization so we never allocate unused facing buffers.
+		const bool preview = IsLoadingObjectView && tiltType == 0;
+		const int firstFacing = preview ? facings / 4 : 0;
+		const int endFacing = preview ? firstFacing + 1 : facings;
 		FString FileName = ImageID + ".vxl";
 		FString HVAName = ImageID + ".hva";
 
@@ -2205,11 +2243,11 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 			shadowbarrelrect.resize(facings * tiltCount);
 		}
 
-		if (VoxelDrawer::LoadVXLFile(FileName))
+		if (VoxelDrawer::LoadVXLFile(FileName, useDepthBuffer, CINI::Art->GetInteger(ArtID, "ShadowIndex", 0)))
 		{
 			if (VoxelDrawer::LoadHVAFile(HVAName))
 			{
-				for (int i = 0; i < facings; ++i)
+				for (int i = firstFacing; i < endFacing; ++i)
 				{
 					int actFacing = (i + facings - 2 * facings / 8) % facings;
 					bool result = false;
@@ -2218,15 +2256,15 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 						auto& tilt = TiltTypes[j];
 						if (ExtConfigs::InGameDisplay_Shadow && bHasShadow)
 						{
-							result = VoxelDrawer::GetImageData(actFacing, pImage[i * tiltCount + j], rect[i * tiltCount + j],
-								0, 0, 0, false, 0, true, tilt.angle, tilt.direction)
-								&& VoxelDrawer::GetImageData(actFacing, pShadowImage[i * tiltCount + j], shadowrect[i * tiltCount + j],
-								0, 0, 0, true, 0, true, tilt.angle, tilt.direction);
+							result = VoxelDrawer::GetImageAndShadow(actFacing,
+								pImage[i * tiltCount + j], rect[i * tiltCount + j],
+								pShadowImage[i * tiltCount + j], shadowrect[i * tiltCount + j],
+								true, 0, tilt.slopeIndex);
 						}
 						else
 						{
 							result = VoxelDrawer::GetImageData(actFacing, pImage[i * tiltCount + j], rect[i * tiltCount + j],
-								0, 0, 0, false, 0, true, tilt.angle, tilt.direction);
+								0, 0, 0, false, 0, true, tilt.slopeIndex);
 						}
 					}
 				}
@@ -2242,7 +2280,7 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 			else if (s_count == 2) H = 0;
 
 			int AddiBarlL = CINI::Art->GetInteger(ArtID, "BarrelOffset", 0);
-			int FireAngle = Variables::RulesMap.GetInteger(ID, "FireAngle", 10);
+			const int fireAngle = Variables::RulesMap.GetInteger(ID, "FireAngle", defaultVoxelFireAngle);
 			int TotalTurretCount = CINI::Art->GetInteger(ArtID, "ExtraTurretCount", 0) + 1;
 			int ExtraBarlCount = CINI::Art->GetInteger(ArtID, "ExtraBarrelCount", 0);
 			bool BarrelOverTurret = CINI::Art->GetBool(ArtID, "BarrelOverTurret");
@@ -2277,12 +2315,11 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 				turFileName.Format("%stur%d.vxl", ImageID, ifvTurIndex);
 				turHVAName.Format("%stur%d.hva", ImageID, ifvTurIndex);
 			}
-      
-			if (VoxelDrawer::LoadVXLFile(turFileName))
+			if (VoxelDrawer::LoadVXLFile(turFileName, useDepthBuffer))
 			{
 				if (VoxelDrawer::LoadHVAFile(turHVAName))
 				{
-					for (int i = 0; i < facings; ++i)
+					for (int i = firstFacing; i < endFacing; ++i)
 					{
 						int actFacing = (i + facings - 2 * facings / 8) % facings;
 						for (int j = tiltStart; j < tiltEnd; ++j)
@@ -2291,18 +2328,16 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 							bool result = false;
 							if (ExtConfigs::InGameDisplay_Shadow && bHasShadow && turretShadow)
 							{
-								result = VoxelDrawer::GetImageData(actFacing, pTurretImage[i * tiltCount + j],
-									 turretrect[i * tiltCount + j], 0, 0, 0,
-									false, 0, true, tilt.angle, tilt.direction)
-									&& VoxelDrawer::GetImageData(actFacing, pShadowTurretImage[i * tiltCount + j], 
-										shadowturretrect[i * tiltCount + j], 
-										0, 0, 0, true, 0, false, tilt.angle, tilt.direction);
+								result = VoxelDrawer::GetImageAndShadow(actFacing,
+									pTurretImage[i * tiltCount + j], turretrect[i * tiltCount + j],
+									pShadowTurretImage[i * tiltCount + j], shadowturretrect[i * tiltCount + j],
+									false, 0, tilt.slopeIndex);
 							}
 							else
 							{
 								result = VoxelDrawer::GetImageData(actFacing, pTurretImage[i * tiltCount + j],
 									 turretrect[i * tiltCount + j], 0, 0, 0,
-									false, 0, true, tilt.angle, tilt.direction);
+									false, 0, true, tilt.slopeIndex);
 							}
 							if (!result)
 								break;
@@ -2313,11 +2348,11 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 
 			FString barlFileName = GeneralLoad::LoadTurretOrBarrel(ID, ArtID, ImageID, true, false);
 			FString barlHVAName = GeneralLoad::LoadTurretOrBarrel(ID, ArtID, ImageID, true, true);
-			if (VoxelDrawer::LoadVXLFile(barlFileName))
+			if (VoxelDrawer::LoadVXLFile(barlFileName, useDepthBuffer))
 			{
 				if (VoxelDrawer::LoadHVAFile(barlHVAName))
 				{
-					for (int i = 0; i < facings; ++i)
+					for (int i = firstFacing; i < endFacing; ++i)
 					{
 						int actFacing = (i + facings - 2 * facings / 8) % facings;
 						bool result = false;
@@ -2326,21 +2361,17 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 							auto& tilt = TiltTypes[j];
 							if (ExtConfigs::InGameDisplay_Shadow && bHasShadow && turretShadow)
 							{
-								result = VoxelDrawer::GetImageData(actFacing, pBarrelImage[i * tiltCount + j],
-									 barrelrect[i * tiltCount + j],
-									0, 0, 0, false, Variables::RulesMap.GetInteger(ID, "FireAngle", 10), true,
-									 tilt.angle, tilt.direction)
-									&& VoxelDrawer::GetImageData(actFacing, pShadowBarrelImage[i * tiltCount + j], 
-										shadowbarrelrect[i * tiltCount + j],
-										0, 0, 0, true, Variables::RulesMap.GetInteger(ID, "FireAngle", 10), false,
-										 tilt.angle, tilt.direction);
+								result = VoxelDrawer::GetImageAndShadow(actFacing,
+									pBarrelImage[i * tiltCount + j], barrelrect[i * tiltCount + j],
+									pShadowBarrelImage[i * tiltCount + j], shadowbarrelrect[i * tiltCount + j],
+									false, fireAngle, tilt.slopeIndex);
 							}
 							else
 							{
 								result = VoxelDrawer::GetImageData(actFacing, pBarrelImage[i * tiltCount + j],
 									 barrelrect[i * tiltCount + j],
-									0, 0, 0, false, Variables::RulesMap.GetInteger(ID, "FireAngle", 10), true,
-									tilt.angle, tilt.direction);
+									0, 0, 0, false, fireAngle, true,
+									tilt.slopeIndex);
 							}
 
 							if (!result)
@@ -2350,12 +2381,10 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 				}
 			}
 
-			for (int i = 0; i < facings; ++i)
+			for (int i = firstFacing; i < endFacing; ++i)
 			{
 				for (int j = tiltStart; j < tiltEnd; ++j)
 				{
-					if (IsLoadingObjectView && i != facings / 8 * 2 && j != 0)
-						continue;
 					FString DictName;
 					DictName.Format("%s\233%d\233TILT%d", ID, i, j);
 
@@ -2502,12 +2531,10 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 		}
 		else
 		{
-			for (int i = 0; i < facings; ++i)
+			for (int i = firstFacing; i < endFacing; ++i)
 			{
 				for (int j = tiltStart; j < tiltEnd; ++j)
 				{
-					if (IsLoadingObjectView && i != facings / 8 * 2 && j != 0)
-						continue;
 					FString DictName;
 					DictName.Format("%s\233%d\233TILT%d", ID, i, j);
 
@@ -2549,6 +2576,10 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 				}
 			}
 		}
+
+		// LoadedTilts denotes a complete set of facings for use by the map.
+		if (preview)
+			return;
 	}
 	else // As SHP
 	{
@@ -2565,7 +2596,9 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 			targetFacings = 1;
 		AvailableFacings[ID] = targetFacings;
 		std::vector<int> framesToRead(targetFacings);
-		if (CINI::Art->KeyExists(ArtID, "StandingFrames"))
+		const bool hasStandingFrames = CINI::Art->KeyExists(ArtID, "StandingFrames");
+		const int walkFrames = bHasTurret || !hasStandingFrames ? CINI::Art->GetInteger(ArtID, "WalkFrames", 1) : 1;
+		if (hasStandingFrames)
 		{
 			int nStartStandFrame = CINI::Art->GetInteger(ArtID, "StartStandFrame", 0);
 			int nStandingFrames = CINI::Art->GetInteger(ArtID, "StandingFrames", 1);
@@ -2575,9 +2608,8 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 		else
 		{
 			int nStartWalkFrame = CINI::Art->GetInteger(ArtID, "StartWalkFrame", 0);
-			int nWalkFrames = CINI::Art->GetInteger(ArtID, "WalkFrames", 1);
 			for (int i = 0; i < targetFacings; ++i) {
-				framesToRead[i] = nStartWalkFrame + (i * facingCount / targetFacings) * nWalkFrames;
+				framesToRead[i] = nStartWalkFrame + (i * facingCount / targetFacings) * walkFrames;
 			}
 		}
 
@@ -2592,7 +2624,7 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 		if (!VoxelDrawer::IsVPLLoaded())
 			VoxelDrawer::LoadVPLFile("voxels.vpl");
 
-		bool hasVoxelBarl = bHasTurret && VoxelDrawer::LoadVXLFile(barlFileName) && VoxelDrawer::LoadHVAFile(barlHVAName);
+		bool hasVoxelBarl = bHasTurret && VoxelDrawer::LoadVXLFile(barlFileName, useDepthBuffer) && VoxelDrawer::LoadHVAFile(barlHVAName);
 		if (hasVoxelBarl)
 		{
 			pBarrelImage.resize(targetFacings, nullptr);
@@ -2634,16 +2666,21 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 			FString PaletteName = CINI::Art->GetString(ArtID, "Palette", "unit");
 			GetFullPaletteName(PaletteName);
 
-			bool bUseTurrentFile = HasFileExt(FileNameTurret);
+			const bool useTurretFile = bHasTurret && HasFileExt(FileNameTurret);
+			int turretForward = 0;
+			int turretLeft = 0;
+			int turretHeight = 0;
 			if (bHasTurret)
 			{
+				sscanf_s(CINI::Art->GetString(ArtID, "TurretOffset", "0,0,0"), "%d,%d,%d",
+					&turretForward, &turretLeft, &turretHeight);
 				ShapeHeader* currentHeader = nullptr;
-				if (bUseTurrentFile && CMixFile::LoadSHP(FileNameTurret))
+				if (useTurretFile && CMixFile::LoadSHP(FileNameTurret))
 				{
 					CShpFile::GetSHPHeader(&headerTurret);
 					currentHeader = &headerTurret;
 				}
-				else if (!bUseTurrentFile && CMixFile::LoadSHP(FileName))
+				else if (!useTurretFile && CMixFile::LoadSHP(FileName))
 				{
 					CShpFile::GetSHPHeader(&header);
 					currentHeader = &header;
@@ -2656,27 +2693,23 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 						if (IsLoadingObjectView && i != targetFacings / 8 * 2)
 							continue;
 
-						int nStartWalkFrame = CINI::Art->GetInteger(ArtID, "StartWalkFrame", 0);
-						int nWalkFrames = CINI::Art->GetInteger(ArtID, "WalkFrames", 1);
-						int turretFrameToRead, turrentFacing;
-
 						// turret start from 0 + WalkFrames * Facings, ignore StartWalkFrame
 						// and always has 32 facings
-						turrentFacing = (((offset * targetFacings / 8 + i) % targetFacings) * 32 / targetFacings) % 32;
-						turretFrameToRead = bUseTurrentFile ? turrentFacing : (facingCount * nWalkFrames + turrentFacing);
+						const int turretFacing = (((offset * targetFacings / 8 + i) % targetFacings) * 32 / targetFacings) % 32;
+						int turretFrameToRead = useTurretFile ? turretFacing : (facingCount * walkFrames + turretFacing);
 						if (KratosWeaponTurretFrameIndex >= 0)
 						{
 							turretFrameToRead = KratosWeaponTurretFrameIndex;
 						}
 						CLoadingExt::LoadSHPFrameSafe(turretFrameToRead,
 							1, &FramesBuffersTurret[turrentFacing], *currentHeader);
-            
+
 						if (ExtConfigs::InGameDisplay_Shadow && bHasShadow)
 							CLoadingExt::LoadSHPFrameSafe(turretFrameToRead + currentHeader->FrameCount / 2,
-								1, &FramesBuffersTurretShadow[turrentFacing], *currentHeader);
+								1, &FramesBuffersTurretShadow[turretFacing], *currentHeader);
 					}
 
-					if (bUseTurrentFile)
+					if (useTurretFile)
 					{
 						CMixFile::LoadSHP(FileName);
 						CShpFile::GetSHPHeader(&header);
@@ -2689,6 +2722,8 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 				CShpFile::GetSHPHeader(&header);
 			}
 
+			auto* palette = PalettesManager::LoadPalette(PaletteName);
+			const int fireAngle = hasVoxelBarl ? Variables::RulesMap.GetInteger(ID, "FireAngle", defaultVoxelFireAngle) : defaultVoxelFireAngle;
 			for (int i = 0; i < targetFacings; ++i)
 			{
 				if (IsLoadingObjectView && i != targetFacings / 8 * 2)
@@ -2701,17 +2736,7 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 
 				if (bHasTurret)
 				{
-					int F, L, H;
-					int s_count = sscanf_s(CINI::Art->GetString(ArtID, "TurretOffset", "0,0,0"), "%d,%d,%d", &F, &L, &H);
-					if (s_count == 0) F = L = H = 0;
-					else if (s_count == 1) L = H = 0;
-					else if (s_count == 2) H = 0;
-
-					int nStartWalkFrame = CINI::Art->GetInteger(ArtID, "StartWalkFrame", 0);
-					int nWalkFrames = CINI::Art->GetInteger(ArtID, "WalkFrames", 1);
-					int turrentFacing;
-
-					turrentFacing = (((offset * targetFacings / 8 + i) % targetFacings) * 32 / targetFacings) % 32;
+					const int turretFacing = (((offset * targetFacings / 8 + i) % targetFacings) * 32 / targetFacings) % 32;
 
 					bool barrelInFront = IsBarrelInFront(i, targetFacings);
 					if (hasVoxelBarl)
@@ -2720,14 +2745,14 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 						if (ExtConfigs::InGameDisplay_Shadow && bHasShadow && turretShadow)
 						{
 							hasVoxelBarl = VoxelDrawer::GetImageData(barlFacing, pBarrelImage[i], barrelrect[i],
-								F, L, H, false, Variables::RulesMap.GetInteger(ID, "FireAngle", 10))
+								turretForward, turretLeft, turretHeight, false, fireAngle)
 								&& VoxelDrawer::GetImageData(barlFacing, pShadowBarrelImage[i], shadowbarrelrect[i],
-									F, L, 0, true, Variables::RulesMap.GetInteger(ID, "FireAngle", 10), false);
+									turretForward, turretLeft, 0, true, fireAngle, false);
 						}
 						else
 						{
 							hasVoxelBarl = VoxelDrawer::GetImageData(barlFacing, pBarrelImage[i], barrelrect[i],
-								F, L, H, false, Variables::RulesMap.GetInteger(ID, "FireAngle", 10));
+								turretForward, turretLeft, turretHeight, false, fireAngle);
 						}
 					}
 
@@ -2754,16 +2779,16 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 						}
 					}
 
-					Matrix3D mat(F, L, H, i, targetFacings);
+					Matrix3D mat(turretForward, turretLeft, turretHeight, i, targetFacings);
 
 					UnionSHP_Add(FramesBuffers[0], header.Width, header.Height);
 
 					if (outBufferVxl && !barrelInFront)
 						UnionSHP_Add(outBufferVxl, outWVxl, outHVxl, 0, 0);
 
-					UnionSHP_Add(FramesBuffersTurret[turrentFacing],
-						bUseTurrentFile ? headerTurret.Width : header.Width,
-						bUseTurrentFile ? headerTurret.Height : header.Height,
+					UnionSHP_Add(FramesBuffersTurret[turretFacing],
+						useTurretFile ? headerTurret.Width : header.Width,
+						useTurretFile ? headerTurret.Height : header.Height,
 						mat.OutputX, mat.OutputY);
 
 					if (outBufferVxl && barrelInFront)
@@ -2773,8 +2798,7 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 					int outW, outH;
 					UnionSHP_GetAndClear(outBuffer, &outW, &outH);
 
-					SetImageDataSafe(outBuffer, DictName, outW, outH, 
-						PalettesManager::LoadPalette(PaletteName), true, outline);
+					SetImageDataSafe(outBuffer, DictName, outW, outH, palette, true, outline);
 
 					if (ExtConfigs::InGameDisplay_Shadow && bHasShadow)
 					{
@@ -2782,9 +2806,9 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 						DictNameShadow.Format("%s\233%d\233SHADOW\233TILT0", ID, i);
 						CLoadingExt::LoadSHPFrameSafe(framesToRead[i] + header.FrameCount / 2, 1, &FramesBuffersShadow[0], header);
 						UnionSHP_Add(FramesBuffersShadow[0], header.Width, header.Height, 0, 0, false, true);
-						UnionSHP_Add(FramesBuffersTurretShadow[turrentFacing],
-							bUseTurrentFile ? headerTurret.Width : header.Width,
-							bUseTurrentFile ? headerTurret.Height : header.Height,
+						UnionSHP_Add(FramesBuffersTurretShadow[turretFacing],
+							useTurretFile ? headerTurret.Width : header.Width,
+							useTurretFile ? headerTurret.Height : header.Height,
 							mat.OutputX, mat.OutputY, false, true);
 						unsigned char* outBufferShadow;
 						int outWShadow, outHShadow;
@@ -2795,8 +2819,7 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 				}
 				else
 				{
-					SetImageDataSafe(FramesBuffers[0], DictName, header.Width, header.Height, 
-						PalettesManager::LoadPalette(PaletteName), true, outline);
+					SetImageDataSafe(FramesBuffers[0], DictName, header.Width, header.Height, palette, true, outline);
 					if (ExtConfigs::InGameDisplay_Shadow && bHasShadow)
 					{
 						FString DictNameShadow;
@@ -2876,37 +2899,7 @@ void CLoadingExt::SetImageDataSafe(unsigned char* pBuffer, ImageDataClassSafe* p
 	pData->FullWidth = FullWidth;
 	SetValidBufferSafe(pData, FullWidth, FullHeight);
 
-	// Get available area
-	int counter = 0;
-	int validFirstX = FullWidth - 1;
-	int validFirstY = FullHeight - 1;
-	int validLastX = 0;
-	int validLastY = 0;
-	pData->IsEmptyImage = true;
-	for (int j = 0; j < FullHeight; ++j)
-	{
-		for (int i = 0; i < FullWidth; ++i)
-		{
-			unsigned char ch = pBuffer[counter++];
-			if (ch != 0)
-			{
-				pData->IsEmptyImage = false;
-				if (i < validFirstX)
-					validFirstX = i;
-				if (j < validFirstY)
-					validFirstY = j;
-				if (i > validLastX)
-					validLastX = i;
-				if (j > validLastY)
-					validLastY = j;
-			}
-		}
-	}
-
-	pData->ValidX = validFirstX;
-	pData->ValidY = validFirstY;
-	pData->ValidWidth = validLastX - validFirstX + 1;
-	pData->ValidHeight = validLastY - validFirstY + 1;
+	pData->IsEmptyImage = !SHPFrame::UpdateBounds(*pData, pBuffer, FullWidth, FullHeight);
 
 	CLoadingExt::TallestBuildingHeight = std::max(CLoadingExt::TallestBuildingHeight, (int)pData->ValidHeight);
 	CIsoViewExt::EXTRA_BORDER_BOTTOM = std::max(CLoadingExt::TallestBuildingHeight / 14, 25);
@@ -2932,35 +2925,7 @@ void CLoadingExt::SetImageData(unsigned char* pBuffer, ImageDataClass* pData, in
 	pData->FullWidth = FullWidth;
 	SetValidBuffer(pData, FullWidth, FullHeight);
 
-	// Get available area
-	int counter = 0;
-	int validFirstX = FullWidth - 1;
-	int validFirstY = FullHeight - 1;
-	int validLastX = 0;
-	int validLastY = 0;
-	for (int j = 0; j < FullHeight; ++j)
-	{
-		for (int i = 0; i < FullWidth; ++i)
-		{
-			unsigned char ch = pBuffer[counter++];
-			if (ch != 0)
-			{
-				if (i < validFirstX)
-					validFirstX = i;
-				if (j < validFirstY)
-					validFirstY = j;
-				if (i > validLastX)
-					validLastX = i;
-				if (j > validLastY)
-					validLastY = j;
-			}
-		}
-	}
-
-	pData->ValidX = validFirstX;
-	pData->ValidY = validFirstY;
-	pData->ValidWidth = validLastX - validFirstX + 1;
-	pData->ValidHeight = validLastY - validFirstY + 1;
+	SHPFrame::UpdateBounds(*pData, pBuffer, FullWidth, FullHeight);
 
 	CLoadingExt::TallestBuildingHeight = std::max(CLoadingExt::TallestBuildingHeight, (int)pData->ValidHeight);
 	CIsoViewExt::EXTRA_BORDER_BOTTOM = std::max(CLoadingExt::TallestBuildingHeight / 14, 25);
@@ -3018,7 +2983,8 @@ void CLoadingExt::UnionSHP_Add(unsigned char* pBuffer, int Width, int Height,
 }
 
 void CLoadingExt::UnionSHP_GetAndClear(unsigned char*& pOutBuffer,
-	int* OutWidth, int* OutHeight, bool UseTemp, bool bShadow, bool bSort, unsigned char** pOutAlphaBuffer, Palette* pPal)
+	int* OutWidth, int* OutHeight, bool UseTemp, bool bShadow, bool bSort, unsigned char** pOutAlphaBuffer, Palette* pPal,
+	BuildingAnimation::Loader* animation)
 {
 	auto& data = bShadow ? UnionSHPShadow_Data : UnionSHP_Data;
 	if (data[UseTemp].size() == 0)
@@ -3030,6 +2996,7 @@ void CLoadingExt::UnionSHP_GetAndClear(unsigned char*& pOutBuffer,
 	}
 	if (data[UseTemp].size() == 1)
 	{
+		if (animation) animation->Build(pPal);
 		pOutBuffer = data[UseTemp][0].pBuffer;
 		*OutWidth = data[UseTemp][0].Width;
 		*OutHeight = data[UseTemp][0].Height;
@@ -3137,6 +3104,8 @@ void CLoadingExt::UnionSHP_GetAndClear(unsigned char*& pOutBuffer,
 			}
 		}
 	}
+
+	if (animation) animation->Build(pPal);
 
 	// Image[X][Y] <=> pOutBuffer[Y * W + X];
 	bool lastImgRemapable = true;
@@ -3263,20 +3232,17 @@ void CLoadingExt::UnionSHP_GetAndClear(unsigned char*& pOutBuffer,
 
 void CLoadingExt::VXL_Add(unsigned char* pCache, int X, int Y, int Width, int Height, bool shadow)
 {
-	if (shadow)
-	{
-		for (int j = 0; j < Height; ++j)
-			for (int i = 0; i < Width; ++i)
-				if (auto ch = pCache[j * Width + i])
-					VXL_Shadow_Data[(j + Y) * 0x100 + X + i] = ch;
-	}
-	else
-	{
-		for (int j = 0; j < Height; ++j)
-			for (int i = 0; i < Width; ++i)
-				if (auto ch = pCache[j * Width + i])
-					VXL_Data[(j + Y) * 0x100 + X + i] = ch;
-	}
+	constexpr int bufferSize = 0x100;
+	if (!pCache || Width <= 0 || Height <= 0 || X <= -Width || Y <= -Height || X >= bufferSize || Y >= bufferSize)
+		return;
+
+	auto* destination = shadow ? VXL_Shadow_Data : VXL_Data;
+	const int startX = std::max(0, -X), startY = std::max(0, -Y);
+	const int endX = std::min(Width, bufferSize - X), endY = std::min(Height, bufferSize - Y);
+	for (int j = startY; j < endY; ++j)
+		for (int i = startX; i < endX; ++i)
+			if (auto ch = pCache[j * Width + i])
+				destination[(j + Y) * bufferSize + X + i] = ch;
 }
 
 void CLoadingExt::VXL_GetAndClear(unsigned char*& pBuffer, int* OutWidth, int* OutHeight, bool shadow)
@@ -3966,71 +3932,6 @@ void CLoadingExt::SetGenericTheaterLetter(FString& string)
 		return;
 
 	string.SetAt(1, 'G');
-}
-
-int CLoadingExt::HasFileMix(FString filename, int nMix)
-{
-	FString filepath;
-	std::ifstream fin;
-
-	filepath = CFinalSunApp::ExePath();
-	filepath += "Resources\\HighPriority\\";
-	filepath += filename;
-	fin.open(filepath, std::ios::in | std::ios::binary);
-
-	if (!fin.is_open())
-	{
-		// [ExtraDirectories] lower than HighPriority, higher than FilePath()
-		if (CLoadingExt::FindInExtraDirectories(filename.c_str(), &filepath))
-			fin.open(filepath, std::ios::in | std::ios::binary);
-	}
-
-	if (!fin.is_open())
-	{
-		filepath = CFinalSunApp::FilePath();
-		filepath += filename;
-		fin.open(filepath, std::ios::in | std::ios::binary);
-	}
-
-	if (fin.is_open())
-	{
-		fin.close();
-		return -1;
-	}
-
-	if (ResourcePackManager::instance().hasFile(filename))
-	{
-		return -1;
-	}
-
-	if (ExtConfigs::ExtMixLoader)
-	{
-		auto& manager = MixLoader::Instance();
-		int result = manager.QueryFileIndex(filename, nMix);
-		if (result >= 0)
-			return result;
-	}
-
-	if (nMix == -114)
-	{
-		nMix = SearchFileExt(filename);
-		if (nMix)
-			return nMix;
-	}
-	if (CMixFile::HasFile(filename, nMix))
-		return nMix;
-
-	filepath = CFinalSunApp::ExePath();
-	filepath += "Resources\\LowPriority\\";
-	filepath += filename;
-	fin.open(filepath, std::ios::in | std::ios::binary);
-	if (fin.is_open())
-	{
-		fin.close();
-		return -1;
-	}
-
-	return -2;
 }
 
 int CLoadingExt::SearchFileExt(const FString& filename, bool debugLog)
@@ -4782,30 +4683,20 @@ bool CLoadingExt::SaveCBitmapToFile(CBitmap* pBitmap, const FString& filePath, C
 	bmi.bmiHeader.biBitCount = 32;
 	bmi.bmiHeader.biCompression = BI_RGB;
 
+	// Request top-down BGRA directly from the source, without a second DIB,
+	// two memory DCs and a BitBlt per thumbnail.
+	std::vector<DWORD> pixels(size_t(width) * height);
 	HDC hDC = GetDC(nullptr);
-	void* pDIBPixels = nullptr;
-	HBITMAP hDIB = CreateDIBSection(hDC, &bmi, DIB_RGB_COLORS, &pDIBPixels, nullptr, 0);
+	if (!hDC) return false;
+	const int rows = GetDIBits(hDC, *pBitmap, 0, height, pixels.data(), &bmi, DIB_RGB_COLORS);
 	ReleaseDC(nullptr, hDC);
-
-	if (!hDIB || !pDIBPixels) return false;
-
-	HDC hMemDC = CreateCompatibleDC(nullptr);
-	SelectObject(hMemDC, hDIB);
-	HDC hSrcDC = CreateCompatibleDC(nullptr);
-	SelectObject(hSrcDC, *pBitmap);
-	BitBlt(hMemDC, 0, 0, width, height, hSrcDC, 0, 0, SRCCOPY);
-	DeleteDC(hMemDC);
-	DeleteDC(hSrcDC);
-
-	std::vector<DWORD> pixels(width * height);
-	GetDIBits(GetDC(nullptr), hDIB, 0, height, pixels.data(), &bmi, DIB_RGB_COLORS);
+	if (rows != height) return false;
 
 	BYTE bgR = GetRValue(bgColor);
 	BYTE bgG = GetGValue(bgColor);
 	BYTE bgB = GetBValue(bgColor);
 	for (int i = 0; i < width * height; ++i)
 	{
-		BYTE alpha = (pixels[i] >> 24) & 0xFF;
 		if (pixels[i] == 0x00000000)
 		{
 			pixels[i] = (0x00 << 24) | (bgR << 16) | (bgG << 8) | bgB;
@@ -4836,8 +4727,6 @@ bool CLoadingExt::SaveCBitmapToFile(CBitmap* pBitmap, const FString& filePath, C
 	WriteFile(hFile, pixels.data(), dwBmpSize, &dwWritten, nullptr);
 
 	CloseHandle(hFile);
-	DeleteObject(hDIB);
-
 	return true;
 }
 
@@ -4989,7 +4878,9 @@ void CLoadingExt::LoadOverlay(const FString& pRegName, int nIndex)
 
 	CFinalSunDlg::LastSucceededOperation = 11;
 
-	Logger::Debug("CLoadingExt::LoadOverlay loading: %s\n", pRegName);
+	AssetLookup::Batch assets;
+	if (AssetLookup::Verbose())
+		Logger::Debug("CLoadingExt::LoadOverlay loading: %s\n", pRegName);
 	if (!IsLoadingObjectView)
 		LoadedOverlays.insert(pRegName);
 
@@ -5018,17 +4909,19 @@ void CLoadingExt::LoadOverlay(const FString& pRegName, int nIndex)
 
 	filename = ArtID + GetFileExtension();
 
-	bool findFile = false;
-	findFile = HasFileExt(filename);
+	auto probe = [](const FString& candidate) {
+		return CLoadingExt::HasFileExt(candidate);
+	};
+	bool findFile = probe(filename);
 
 	if (!findFile)
 	{
-		auto searchNewTheater = [&findFile, this, &filename](char t)
+		auto searchNewTheater = [&findFile, &filename, &probe](char t)
 			{
 				if (!findFile)
 				{
 					filename.SetAt(1, t);
-					findFile = HasFileExt(filename);
+					findFile = probe(filename);
 				}
 			};
 
@@ -5043,7 +4936,7 @@ void CLoadingExt::LoadOverlay(const FString& pRegName, int nIndex)
 			if (!findFile)
 			{
 				SetTheaterLetter(filename, ExtConfigs::NewTheaterType ? 1 : 0);
-				findFile = HasFileExt(filename);
+				findFile = probe(filename);
 			}
 			searchNewTheater('G');
 			searchNewTheater(ArtID[1]);
@@ -5060,15 +4953,15 @@ void CLoadingExt::LoadOverlay(const FString& pRegName, int nIndex)
 		}
 		else
 		{
-			findFile = HasFileExt(filename);
+			findFile = probe(filename);
 		}
 	}
-	auto searchOtherTheater = [this, &filename, &ArtID, &findFile, &palette](const char* theater)
+	auto searchOtherTheater = [this, &filename, &ArtID, &findFile, &palette, &probe](const char* theater)
 		{
 			if (!findFile)
 			{
 				filename = ArtID + "." + theater;
-				findFile = HasFileExt(filename);
+				findFile = probe(filename);
 				if (findFile)
 				{
 					FString palName;
@@ -5119,22 +5012,22 @@ void CLoadingExt::LoadOverlay(const FString& pRegName, int nIndex)
 
 		if (applyNewTheater || forceNewTheater == 1)
 			SetTheaterLetter(file, ExtConfigs::NewTheaterType ? 1 : 0);
-		if (!HasFileExt(file))
+		if (!probe(file))
 		{
 			SetGenericTheaterLetter(file);
-			if (!HasFileExt(file))
+			if (!probe(file))
 			{
 				if (!ExtConfigs::UseStrictNewTheater)
 				{
-					auto searchNewTheater = [this, &file](char t)
+					auto searchNewTheater = [&file, &probe](char t)
 					{
 						if (file.GetLength() >= 2)
 							file.SetAt(1, t);
-						return HasFileExt(file);
+						return probe(file);
 					};
 					file = name + ".SHP";
 					auto& letter = TheaterHelpers::GetFileTheaterLetter();
-					if (!HasFileExt(file))
+					if (!probe(file))
 						if (!searchNewTheater(letter['T']))
 							if (!searchNewTheater(letter['A']))
 								if (!searchNewTheater(letter['U']))
@@ -5219,6 +5112,32 @@ void CLoadingExt::LoadOverlay(const FString& pRegName, int nIndex)
 			int nCount = std::min({ header.FrameCount, (short)ExtConfigs::OverlayDataLimit, nDisplayLimit });
 			int nMaxData = 0;
 
+			// All frames of this overlay use the same source and target palette.
+			// Resolve lazily: object previews can skip every frame.
+			auto loadCellAnimPalette = [&]() -> Palette* {
+				FString name = istiberium ? "unit~~~.pal" :
+					CINI::Art->GetString(CellAnimImageID, "CustomPalette", "anim.pal").GetString();
+				GetFullPaletteName(name);
+				if (name.empty())
+					return nullptr;
+				if (!istiberium)
+					return PalettesManager::LoadPalette(name);
+
+				ppmfc::CString type = "Riparius";
+				if (nIndex >= CRUENTUS_BEGIN && nIndex <= CRUENTUS_END)
+					type = "Cruentus";
+				else if (nIndex >= VINIFERA_BEGIN && nIndex <= VINIFERA_END)
+					type = "Vinifera";
+				else if (nIndex >= ABOREUS_BEGIN && nIndex <= ABOREUS_END)
+					type = "Aboreus";
+				const auto color = Miscs::GetColorRef(type);
+				BGRStruct c(GetBValue(color), GetGValue(color), GetRValue(color));
+				return PalettesManager::LoadTiberiumCellAnimPalette(c, name);
+			};
+			Palette* cellAnimPal = nullptr;
+			std::vector<int> lookupTable;
+			bool paletteResolved = false;
+
 			for (int i = 0; i < nCount; ++i)
 			{
 				if (IsLoadingObjectView && i != CViewObjectsExt::InsertingOverlayData)
@@ -5246,53 +5165,14 @@ void CLoadingExt::LoadOverlay(const FString& pRegName, int nIndex)
 
 					offset += CIsoViewExt::GetOverlayDrawOffset(nIndex, i);
 
-					// use CellAnim palette instead
-					FString customPal = CINI::Art->GetString(CellAnimImageID, "CustomPalette", "anim.pal");
-					Palette* cellAnimPal = nullptr;
-					if (istiberium)
-						customPal = "unit~~~.pal";
-					GetFullPaletteName(customPal);
-					if (customPal != "")
+					if (!paletteResolved)
 					{
-						if (istiberium)
-						{
-							ppmfc::CString type;
-							if (nIndex >= RIPARIUS_BEGIN && nIndex <= RIPARIUS_END)
-								type = "Riparius";
-							else if (nIndex >= CRUENTUS_BEGIN && nIndex <= CRUENTUS_END)
-								type = "Cruentus";
-							else if (nIndex >= VINIFERA_BEGIN && nIndex <= VINIFERA_END)
-								type = "Vinifera";
-							else if (nIndex >= ABOREUS_BEGIN && nIndex <= ABOREUS_END)
-								type = "Aboreus";
-							else
-								type = "Riparius";
-
-							auto color = Miscs::GetColorRef(type);
-							BGRStruct c;
-							c.R = GetRValue(color);
-							c.G = GetGValue(color);
-							c.B = GetBValue(color);
-							cellAnimPal = PalettesManager::LoadTiberiumCellAnimPalette(c, customPal);
-						}
-						else
-							cellAnimPal = PalettesManager::LoadPalette(customPal);
-
+						cellAnimPal = loadCellAnimPalette();
 						if (cellAnimPal)
-						{
-							std::vector<int> lookupTable = GeneratePalLookupTable(palette, cellAnimPal);
-							int counter = 0;
-							for (int j = 0; j < header.Height; ++j)
-							{
-								for (int i = 0; i < header.Width; ++i)
-								{
-									unsigned char& ch = FramesBuffers[0][counter];
-									ch = lookupTable[ch];
-									counter++;
-								}
-							}
-						}
+							lookupTable = GeneratePalLookupTable(palette, cellAnimPal);
+						paletteResolved = true;
 					}
+					SHPFrame::RemapIndices(FramesBuffers[0], header.Width, header.Height, lookupTable);
 
 					unsigned char* TempBuffers[2]{ 0 };
 					unsigned char* pOutBuffers[2]{ 0 };
@@ -5450,272 +5330,6 @@ TextureResource* CLoadingExt::DirectXGetOrLoadFlagOrCelltagFromMap(COLORREF newC
 	return itr->second;
 }
 
-void* CLoadingExt::ReadWholeFile(const char* filename, DWORD* pDwSize, bool fa2path, bool useCache)
-{
-#ifndef NDEBUG
-	Logger::Debug("Requesting file [%s] in %s... ", filename, fa2path ? "FA2 path" : "Game path");	
-#endif
-
-	using Clock = std::chrono::steady_clock;
-	const uint64_t nowMs =
-		std::chrono::duration_cast<std::chrono::milliseconds>(
-			Clock::now().time_since_epoch()).count();
-
-	constexpr uint64_t CACHE_TTL_MS = 500;
-	constexpr uint64_t CLEANUP_INTERVAL_MS = 1000;
-
-	// Strip directory part for virtual filesystem lookups and cache key
-	const char* basename = filename;
-	for (const char* p = filename; *p; ++p)
-	{
-		if (*p == '\\' || *p == '/')
-			basename = p + 1;
-	}
-
-	if (useCache)
-	{
-		auto it = g_cache[fa2path].find(basename);
-		if (it != g_cache[fa2path].end())
-		{
-			uint64_t lastUsed = g_cacheTime[fa2path][basename];
-			const auto& src = it->second;
-			auto pBuffer = GameCreateArray<unsigned char>(src.size());
-			memcpy(pBuffer, src.data(), src.size());
-			if (pDwSize)
-				*pDwSize = (DWORD)src.size();
-
-			g_cacheTime[fa2path][basename] = nowMs;
-
-			if (nowMs - lastUsed > CACHE_TTL_MS)
-			{
-				g_cache[fa2path].erase(it);
-				g_cacheTime[fa2path].erase(basename);
-			}
-
-	#ifndef NDEBUG
-			Logger::Raw("Loaded from CACHE. Done, dwSize = [%d].\n", src.size());
-	#endif
-			return pBuffer;
-		}
-	}
-
-	FString filepath;
-	std::ifstream fin;
-
-	auto readFile = [&](const std::string& path) -> std::vector<unsigned char>
-	{
-		std::ifstream f(path, std::ios::in | std::ios::binary);
-		if (!f.is_open())
-			return {};
-
-		f.seekg(0, std::ios::end);
-		int size = (int)f.tellg();
-		if (size <= 0)
-			return {};
-
-		f.seekg(0, std::ios::beg);
-		std::vector<unsigned char> buffer(size);
-		f.read((char*)buffer.data(), size);
-#ifndef NDEBUG
-		Logger::Raw("Loaded from [%s]. ", path);
-#endif
-		return buffer;
-	};
-
-	std::vector<unsigned char> loadedData;
-
-	if (fa2path)
-	{
-		filepath = CFinalSunApp::ExePath();
-		filepath += filename;
-		loadedData = readFile(filepath.c_str());
-	}
-	else
-	{
-		filepath = CFinalSunApp::ExePath();
-		filepath += "Resources\\HighPriority\\";
-		filepath += filename;
-		loadedData = readFile(filepath.c_str());
-
-		if (loadedData.empty())
-		{
-			// [ExtraDirectories] lower than HighPriority, higher than FilePath()
-			for (const auto& dir : CLoadingExt::GetExtraDirectories())
-			{
-				filepath = dir;
-				filepath += filename;
-				loadedData = readFile(filepath.c_str());
-				if (!loadedData.empty())
-					break;
-			}
-		}
-
-		if (loadedData.empty())
-		{
-			filepath = CFinalSunApp::FilePath();
-			filepath += filename;
-			loadedData = readFile(filepath.c_str());
-		}
-	}
-
-	if (loadedData.empty())
-	{
-		size_t size = 0;
-		auto data = ResourcePackManager::instance().getFileData(basename, &size);
-		if (data && size > 0)
-		{
-			loadedData.assign(data.get(), data.get() + size);
-		}
-	}
-
-	if (loadedData.empty() && ExtConfigs::ExtMixLoader)
-	{
-		auto& manager = MixLoader::Instance();
-		size_t sizeM = 0;
-		auto result = manager.LoadFile(basename, &sizeM);
-		if (result && sizeM > 0)
-		{
-			loadedData.assign(result.get(), result.get() + sizeM);
-		}
-	}
-
-	if (loadedData.empty())
-	{
-		if (auto nMix = CLoadingExt::GetExtension()->SearchFileExt(basename, false))
-		{
-			Ccc_file file(true);
-			file.open(basename, CMixFile::Array[nMix - 1]);
-			loadedData.assign(
-				(unsigned char*)file.get_data(),
-				(unsigned char*)file.get_data() + file.get_size());
-			file.close();
-#ifndef NDEBUG
-			Logger::Raw("Loaded from MixLoader, nMix = [%d]. ", nMix);
-#endif
-		}
-	}
-
-	if (loadedData.empty())
-	{
-		filepath = CFinalSunApp::ExePath();
-		filepath += "Resources\\LowPriority\\";
-		filepath += filename;
-		loadedData = readFile(filepath.c_str());
-	}
-
-	if (loadedData.empty())
-	{
-#ifndef NDEBUG
-		Logger::Raw("Failed.\n");
-#endif
-		return nullptr;
-	}
-
-	if (useCache)
-	{
-		g_cache[fa2path][basename] = loadedData;
-		g_cacheTime[fa2path][basename] = nowMs;
-	}
-
-	if (useCache && nowMs - g_lastCleanup > CLEANUP_INTERVAL_MS)
-	{
-		for (auto it2 = g_cacheTime[fa2path].begin(); it2 != g_cacheTime[fa2path].end();)
-		{
-			if (nowMs - it2->second > CACHE_TTL_MS)
-			{
-				g_cache[fa2path].erase(it2->first);
-				it2 = g_cacheTime[fa2path].erase(it2);
-			}
-			else
-			{
-				++it2;
-			}
-		}
-		g_lastCleanup = nowMs;
-	}
-
-	auto pBuffer = GameCreateArray<unsigned char>(loadedData.size());
-	memcpy(pBuffer, loadedData.data(), loadedData.size());
-	if (pDwSize)
-		*pDwSize = (DWORD)loadedData.size();
-#ifndef NDEBUG
-	Logger::Raw("Done, dwSize = [%d].\n", loadedData.size());
-#endif
-	return pBuffer;
-}
-
-bool CLoadingExt::HasFileExt(ppmfc::CString filename, int nMix)
-{
-	// Strip directory part for virtual filesystem lookups
-	const char* fn = filename.GetString();
-	const char* basename = fn;
-	for (const char* p = fn; *p; ++p)
-	{
-		if (*p == '\\' || *p == '/')
-			basename = p + 1;
-	}
-
-	FString filepath;
-	std::ifstream fin;
-
-	filepath = CFinalSunApp::ExePath();
-	filepath += "Resources\\HighPriority\\";
-	filepath += filename;
-	fin.open(filepath, std::ios::in | std::ios::binary);
-
-	if (!fin.is_open())
-	{
-		// [ExtraDirectories] lower than HighPriority, higher than FilePath()
-		if (CLoadingExt::FindInExtraDirectories(filename.GetString(), &filepath))
-			fin.open(filepath, std::ios::in | std::ios::binary);
-	}
-
-	if (!fin.is_open())
-	{
-		filepath = CFinalSunApp::FilePath();
-		filepath += filename;
-		fin.open(filepath, std::ios::in | std::ios::binary);
-	}
-
-	if (fin.is_open())
-	{
-		fin.close();
-		return true;
-	}
-
-	if (ResourcePackManager::instance().hasFile(basename))
-	{
-		return true;
-	}
-
-	if (ExtConfigs::ExtMixLoader)
-	{
-		auto& manager = MixLoader::Instance();
-		int result = manager.QueryFileIndex(basename, nMix);
-		if (result >= 0)
-			return true;
-	}
-
-	if (nMix == -114)
-	{
-		if (CLoadingExt::GetExtension()->SearchFileExt(basename))
-			return true;
-	}
-	if (CMixFile::HasFile(basename, nMix))
-		return true;
-
-	filepath = CFinalSunApp::ExePath();
-	filepath += "Resources\\LowPriority\\";
-	filepath += filename;
-	fin.open(filepath, std::ios::in | std::ios::binary);
-	if (fin.is_open())
-	{
-		fin.close();
-		return true;
-	}
-	return false;
-}
-
 TextureResource* ImageDataClassSafe::GetTexture(Palette* newPal, bool isAlphaImage)
 {
 	if (pImageBuffer)
@@ -5732,7 +5346,7 @@ TextureResource* ImageDataClassSafe::GetTexture(Palette* newPal, bool isAlphaIma
 	return nullptr;
 }
 
-TextureResource* ImageDataClassSafe::GetColoredTexture(Palette* coloredPal, BGRStruct color)
+TextureResource* ImageDataClassSafe::GetColoredTexture(Palette* coloredPal, RemapColor color)
 {
 	if (pImageBuffer)
 	{
@@ -5741,17 +5355,27 @@ TextureResource* ImageDataClassSafe::GetColoredTexture(Palette* coloredPal, BGRS
 	return nullptr;
 }
 
-std::vector<ImageDataClassSafe::BuildingTextureSlice> ImageDataClassSafe::GetBuildingColoredTextures(
-	Palette* coloredPal, BGRStruct color)
+std::span<const ImageDataClassSafe::BuildingTextureSlice> ImageDataClassSafe::GetBuildingColoredTextures(
+	Palette* palette, RemapColor color, bool remap)
 {
 	if (!pImageBuffer || FullHeight <= 0 || FullWidth <= 0)
 		return {};
 
-	auto it = m_buildingSliceCache.find(color);
-	if (it != m_buildingSliceCache.end()) {
+	if (!m_buildingSliceCache)
+		m_buildingSliceCache = std::make_unique<BuildingSliceCache>();
+	auto& cache = *m_buildingSliceCache;
+	if (cache.last && cache.last->first == color)
+		return cache.last->second.slices;
+
+	// unordered_map rehash preserves pointers to elements. Individual colors
+	// are never erased, and ReleaseCachedTextures destroys the whole cache.
+	if (auto it = cache.entries.find(color); it != cache.entries.end())
+	{
+		cache.last = &*it;
 		return it->second.slices;
 	}
 
+	auto* coloredPal = remap ? PalettesManager::GetColoredPalette(palette, color) : palette;
 	if (pOpacity)
 	{
 		const int totalPixels = static_cast<int>(FullWidth) * FullHeight;
@@ -5767,73 +5391,25 @@ std::vector<ImageDataClassSafe::BuildingTextureSlice> ImageDataClassSafe::GetBui
 		}
 	}
 
-	constexpr int SLICE_HEIGHT = 30;
-	const int halfH = FullHeight / 2;
-
-	std::vector<int> cutLines;
-
-	for (int cut = halfH; cut >= 0; cut -= SLICE_HEIGHT) {
-		cutLines.push_back(cut);
-	}
-	std::reverse(cutLines.begin(), cutLines.end());
-
-	for (int cut = halfH + SLICE_HEIGHT; cut < FullHeight; cut += SLICE_HEIGHT) {
-		cutLines.push_back(cut);
-	}
-
-	if (cutLines.back() < FullHeight) {
-		cutLines.push_back(FullHeight);
-	}
-
-	if (cutLines.front() > 0) {
-		cutLines.insert(cutLines.begin(), 0);
-	}
-
-	int baselineCutIndex = -1;
-	for (size_t i = 0; i < cutLines.size(); i++) {
-		if (cutLines[i] == halfH) {
-			baselineCutIndex = static_cast<int>(i);
-			break;
-		}
-	}
-
 	BuildingSliceCacheEntry entry;
+	BuildingAnimation::SplitRows(FullHeight, FullHeight / 2 + BuildingAnchorOffset,
+		[&](int startRow, int sliceH, int indexOffset) {
+			auto pKey = std::make_unique<int>(startRow);
+			auto* pKeyPtr = pKey.get();
+			entry.sliceKeys.push_back(std::move(pKey));
 
-	for (size_t i = 0; i + 1 < cutLines.size(); i++) {
-		int startRow = cutLines[i];
-		int endRow = cutLines[i + 1];
-		int sliceH = endRow - startRow;
+			ImageDataView view;
+			view.FullWidth = FullWidth;
+			view.FullHeight = sliceH;
+			view.pImageBuffer = pImageBuffer.get() + startRow * FullWidth;
+			view.pOpacity = pOpacity ? pOpacity.get() + startRow * FullWidth : nullptr;
+			view.pPalette = coloredPal;
+			view.Type = ImageDataView::ImageDataSafe;
+			view.pOriginData = pKeyPtr;
 
-		if (sliceH <= 0)
-			continue;
-
-		if (startRow < 0 || startRow >= FullHeight)
-			continue;
-
-		if (endRow > FullHeight)
-			endRow = FullHeight;
-
-		sliceH = endRow - startRow;
-		if (sliceH <= 0)
-			continue;
-
-		auto pKey = std::make_unique<int>(static_cast<int>(i));
-		auto* pKeyPtr = pKey.get();
-		entry.sliceKeys.push_back(std::move(pKey));
-
-		ImageDataView view;
-		view.FullWidth = FullWidth;
-		view.FullHeight = sliceH;
-		view.pImageBuffer = pImageBuffer.get() + startRow * FullWidth;
-		view.pOpacity = pOpacity ? pOpacity.get() + startRow * FullWidth : nullptr;
-		view.pPalette = coloredPal;
-		view.Type = ImageDataView::ImageDataSafe;
-		view.pOriginData = pKeyPtr;
-
-		auto* pTexture = CIsoViewExt::g_pDX->LoadTexture(view, color, true);
-		int indexOffset = static_cast<int>(i) - (baselineCutIndex - 1);
-		entry.slices.push_back({ pTexture, startRow, indexOffset });
-	}
+			auto* pTexture = CIsoViewExt::g_pDX->LoadTexture(view, color, true);
+			entry.slices.push_back({ pTexture, startRow, indexOffset });
+	});
 
 	if (m_opacityExtractBuffer)
 	{
@@ -5854,8 +5430,9 @@ std::vector<ImageDataClassSafe::BuildingTextureSlice> ImageDataClassSafe::GetBui
 		entry.slices.push_back({ pTexture, 0, 114514 });
 	}
 
-	auto& ret = m_buildingSliceCache[color] = std::move(entry);
-	return ret.slices;
+	auto it = cache.entries.try_emplace(color, std::move(entry)).first;
+	cache.last = &*it;
+	return it->second.slices;
 }
 
 void ImageDataClassSafe::ReleaseCachedTextures()
@@ -5864,12 +5441,13 @@ void ImageDataClassSafe::ReleaseCachedTextures()
 	{
 		CIsoViewExt::g_pDX->RemoveTexturesFor(this);
 
-		for (auto& cacheEntry : m_buildingSliceCache)
-			for (auto& pKey : cacheEntry.second.sliceKeys)
-				if (pKey)
-					CIsoViewExt::g_pDX->RemoveTexturesFor(pKey.get());
+		if (m_buildingSliceCache)
+			for (auto& cacheEntry : m_buildingSliceCache->entries)
+				for (auto& pKey : cacheEntry.second.sliceKeys)
+					if (pKey)
+						CIsoViewExt::g_pDX->RemoveTexturesFor(pKey.get());
 	}
 
-	m_buildingSliceCache.clear();
+	m_buildingSliceCache.reset();
 	m_opacityExtractBuffer.reset();
 }

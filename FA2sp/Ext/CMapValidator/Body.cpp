@@ -2,6 +2,7 @@
 
 #include "../../Helpers/Translations.h"
 #include "../../Helpers/STDHelpers.h"
+#include "../../LogicObjects/References.h"
 #include "../../Ext/CMapData/Body.h"
 #include "../../Ext/CFinalSunDlg/Body.h"
 #include "../../FA2sp.h"
@@ -18,21 +19,7 @@
 #include "../../ExtraWindow/CNewTrigger/CNewTrigger.h"
 
 std::unordered_set<std::string> CMapValidatorExt::StructureOverlappingIgnores;
-std::vector<FString> CMapValidatorExt::AttachedTriggers;
-std::vector<FString> CMapValidatorExt::LoopedTriggers;
 std::list<ValidatorJumpTarget> CMapValidatorExt::JumpTargets;
-
-namespace
-{
-	void RepairTrigger(FString& triggerdata)
-	{
-		if (triggerdata.GetParam(3).empty()) triggerdata.SetParam(3, "0");
-		if (triggerdata.GetParam(4).empty()) triggerdata.SetParam(4, "1");
-		if (triggerdata.GetParam(5).empty()) triggerdata.SetParam(5, "1");
-		if (triggerdata.GetParam(6).empty()) triggerdata.SetParam(6, "1");
-		if (triggerdata.GetParam(7).empty()) triggerdata.SetParam(7, "0");
-	}
-}
 
 void CMapValidatorExt::ProgramStartupInit()
 {
@@ -69,6 +56,7 @@ int CMapValidatorExt::DoValidator()
 
 	JumpTargets.clear();
 
+	MapObjects::FlushAll();
 	CMapData::Instance->UpdateINIFile(SaveMapFlag::ValidateMap);
 	CMapData::Instance->UpdateCurrentDocument();
 
@@ -108,6 +96,9 @@ void CMapValidatorExt::ValidateMapStructureChecks(BOOL& result)
 		InsertStringAsError(FetchLanguageString("MV_NoMap", "This is no map"));
 	}
 
+	const int declaredPlayers = ini.GetInteger("Basic", "MaxPlayers");
+	const bool vera20k = ExtConfigs::Vera20kPlayerLocations
+		|| (CMapData::Instance->IsMultiOnly() && declaredPlayers > MapFormat::OriginalPlayerStarts);
 	auto checkWaypointIndex = [&]()
 	{
 		auto pWaypoints = ini.GetSection("Waypoints");
@@ -116,10 +107,14 @@ void CMapValidatorExt::ValidateMapStructureChecks(BOOL& result)
 
 		for (const auto& [key, value] : pWaypoints->GetEntities())
 		{
-			if (atoi(key) > 99)
+			if (atoi(key) > (vera20k ? 18277 : 99))
 			{
-				InsertString(FetchLanguageString("MV_>100Waypoint",
-					"The map has at least one waypoint with an ID greater than 99"), true);
+				if (vera20k)
+					InsertString(FetchLanguageString("Vera20k.WaypointLimit",
+						"VERA20k supports waypoint IDs from 0 through 18277."), true);
+				else
+					InsertString(FetchLanguageString("MV_>100Waypoint",
+						"The map has at least one waypoint with an ID greater than 99"), true);
 				break;
 			}
 		}
@@ -136,6 +131,34 @@ void CMapValidatorExt::ValidateMapStructureChecks(BOOL& result)
 
 	if (ini.GetString("Basic", "Name", "").GetLength() == 0)
 		InsertString(FetchLanguageString("MV_NoName", "The map has no name (Edit->Basic)"), true);
+
+	if (vera20k && CMapData::Instance->MapWidthPlusHeight > MapFormat::Vera20kMaxSpan)
+		InsertString(FetchLanguageString("Vera20k.MapSizeLimit",
+			"VERA20k requires the map width plus height to be at most 1024."), true);
+
+	if (CMapData::Instance->IsMultiOnly() && vera20k)
+	{
+		if (declaredPlayers > MapFormat::Vera20kMaxPlayerStarts)
+			InsertString(FetchLanguageString("Vera20k.TooManyPlayers",
+				"VERA20k supports a MaxPlayers value of up to 120."), true);
+		else if (declaredPlayers > MapFormat::OriginalPlayerStarts)
+		{
+			const auto cells = CMapDataExt::ReadPlayerWaypointCells(ini);
+			for (int id = 0; id < declaredPlayers; ++id)
+			{
+				const int cell = cells[id];
+				if (CMapData::Instance->IsCoordInMap(cell / MapFormat::PackedCellBase,
+					cell % MapFormat::PackedCellBase))
+					continue;
+
+				auto message = FetchLanguageString("Vera20k.MissingPlayerLocation",
+					"VERA20k requires consecutive valid starts for the declared MaxPlayers. Waypoint %1 is missing or invalid.");
+				message.ReplaceNumString(1, STDHelpers::IntToString(id));
+				InsertString(message, true);
+				break;
+			}
+		}
+	}
 
 	if (!ini.GetSection("Houses"))
 	{
@@ -173,139 +196,56 @@ void CMapValidatorExt::ValidateMapStructureChecks(BOOL& result)
 		}
 	}
 
-	std::unordered_set<std::string> triggerKeys;
-	if (auto pTriggers = ini.GetSection("Triggers"))
-	{
-		for (const auto& [key, value] : pTriggers->GetEntities())
-			triggerKeys.insert(key.GetString());
-	}
+	const auto& logic = Logic::Current();
+	const auto missingTrigger = [&](const FString& id, const FString& source, ValidatorJumpType type) {
+		if (logic.Get<Trigger>(id)) return;
+		auto buffer = FetchLanguageString("MV_TriggerMissing", "Trigger %1 missing (Linked by %2 %3)");
+		buffer.ReplaceNumString(1, id.c_str());
+		buffer.ReplaceNumString(2, type == ValidatorJumpType::Tag ? "Tag" : "Trigger");
+		buffer.ReplaceNumString(3, source.c_str());
+		InsertString(buffer, true, PushObjectTarget(type, source));
+	};
+	for (const auto& object : logic.Sorted(Logic::Kind::Tag))
+		missingTrigger(static_cast<const Logic::Tag&>(*object).TriggerID, object->ID, ValidatorJumpType::Tag);
+	for (const auto& [id, trigger] : logic.Triggers())
+		if (trigger->AttachedTrigger != "<none>")
+			missingTrigger(trigger->AttachedTrigger, id, ValidatorJumpType::Trigger);
 
-	if (auto pTags = ini.GetSection("Tags"))
+	for (const auto& object : logic.Sorted(Logic::Kind::Team))
 	{
-		for (const auto& [key, value] : pTags->GetEntities())
+		const auto& team = static_cast<const Logic::Team&>(*object);
+		auto report = [&](const char* key, const char* fallback, const FString& id) {
+			auto buffer = FetchLanguageString(key, fallback);
+			buffer.ReplaceNumString(1, id.c_str());
+			buffer.ReplaceNumString(2, team.ID.c_str());
+			InsertString(buffer, true, PushObjectTarget(ValidatorJumpType::Team, team.ID));
+		};
+		if (!team.TaskForce.empty() && !logic.Get<Logic::TaskForce>(team.TaskForce))
+			report("MV_TaskForceMissing", "Taskforce %1 missing (Linked by Teamtype %2)", team.TaskForce);
+		if (!team.Script.empty() && !logic.Get<Logic::Script>(team.Script))
+			report("MV_ScripttypeMissing", "Scripttype %1 missing (Linked by Teamtype %2)", team.Script);
+		if (!team.Tag.empty() && !logic.Get<Logic::Tag>(team.Tag))
 		{
-			FString trigger = FString::GetParam(value.GetString(), 2);
-			if (triggerKeys.count(trigger.c_str()))
-				continue;
-
-			auto buffer = FetchLanguageString("MV_TriggerMissing", "Trigger %1 missing (Linked by %2 %3)");
-			buffer.ReplaceNumString(1, trigger.c_str());
-			buffer.ReplaceNumString(2, "Tag");
-			buffer.ReplaceNumString(3, key);
-			InsertString(buffer, true, PushObjectTarget(ValidatorJumpType::Tag, key));
-		}
-	}
-
-	// useless
-	//if (auto pTriggers = ini.GetSection("Triggers"))
-	//{
-	//	for (const auto& [key, value] : pTriggers->GetEntities())
-	//	{
-	//		FString repaired = value.GetString();
-	//		RepairTrigger(repaired);
-	//		if (repaired != value.GetString())
-	//			ini.WriteString("Triggers", key, repaired);
-	//	}
-	//}
-
-	if (auto pTriggers = ini.GetSection("Triggers"))
-	{
-		for (const auto& [key, value] : pTriggers->GetEntities())
-		{
-			FString attachedTrigger = FString::GetParam(value.GetString(), 1);
-			if (attachedTrigger == "<none>" || triggerKeys.count(attachedTrigger.c_str()))
-				continue;
-
-			auto buffer = FetchLanguageString("MV_TriggerMissing", "Trigger %1 missing (Linked by %2 %3)");
-			buffer.ReplaceNumString(1, attachedTrigger.c_str());
-			buffer.ReplaceNumString(2, "Trigger");
-			buffer.ReplaceNumString(3, key);
-			InsertString(buffer, true, PushObjectTarget(ValidatorJumpType::Trigger, key));
-		}
-	}
-
-	std::unordered_set<std::string> taskforceValues;
-	if (auto pTaskForces = ini.GetSection("TaskForces"))
-	{
-		for (const auto& [key, value] : pTaskForces->GetEntities())
-			taskforceValues.insert(value.GetString());
-	}
-
-	std::unordered_set<std::string> scriptValues;
-	if (auto pScriptTypes = ini.GetSection("ScriptTypes"))
-	{
-		for (const auto& [key, value] : pScriptTypes->GetEntities())
-			scriptValues.insert(value.GetString());
-	}
-
-	std::unordered_set<std::string> tagKeys;
-	if (auto pTags = ini.GetSection("Tags"))
-	{
-		for (const auto& [key, value] : pTags->GetEntities())
-			tagKeys.insert(key.GetString());
-	}
-
-	if (auto pTeamTypes = ini.GetSection("TeamTypes"))
-	{
-		for (const auto& [key, teamID] : pTeamTypes->GetEntities())
-		{
-			auto pTeam = ini.GetSection(teamID);
-			if (!pTeam)
-				continue;
-
-			auto taskforce = pTeam->GetString("TaskForce");
-			if (taskforce.GetLength() > 0 && !taskforceValues.count(taskforce.GetString()))
-			{
-				auto buffer = FetchLanguageString("MV_TaskForceMissing", "Taskforce %1 missing (Linked by Teamtype %2)");
-				buffer.ReplaceNumString(1, taskforce);
-				buffer.ReplaceNumString(2, teamID);
-				InsertString(buffer, true, PushObjectTarget(ValidatorJumpType::Team, teamID));
-			}
-
-			auto scripttype = pTeam->GetString("Script");
-			if (scripttype.GetLength() > 0 && !scriptValues.count(scripttype.GetString()))
-			{
-				auto buffer = FetchLanguageString("MV_ScripttypeMissing", "Scripttype %1 missing (Linked by Teamtype %2)");
-				buffer.ReplaceNumString(1, scripttype);
-				buffer.ReplaceNumString(2, teamID);
-				InsertString(buffer, true, PushObjectTarget(ValidatorJumpType::Team, teamID));
-			}
-
-			if (pTeam->TryGetString("Tag"))
-			{
-				auto tag = pTeam->GetString("Tag");
-				if (!tagKeys.count(tag.GetString()))
-				{
-					auto buffer = FetchLanguageString("MV_TagMissing", "Tag %1 missing (Linked by %2 %3)");
-					buffer.ReplaceNumString(1, tag);
-					buffer.ReplaceNumString(2, "Teamtype");
-					buffer.ReplaceNumString(3, teamID);
-					InsertString(buffer, true, PushObjectTarget(ValidatorJumpType::Team, teamID));
-				}
-			}
-		}
-	}
-
-	if (auto pCellTags = ini.GetSection("CellTags"))
-	{
-		for (const auto& [key, value] : pCellTags->GetEntities())
-		{
-			if (tagKeys.count(value.GetString()))
-				continue;
-
-			const int cell = atoi(key);
-			const int x = cell / 1000;
-			const int y = cell % 1000;
-
-			ppmfc::CString pos;
-			pos.Format("%d/%d", x, y);
-
 			auto buffer = FetchLanguageString("MV_TagMissing", "Tag %1 missing (Linked by %2 %3)");
-			buffer.ReplaceNumString(1, value);
-			buffer.ReplaceNumString(2, "Celltag");
-			buffer.ReplaceNumString(3, pos);
-			InsertString(buffer, true, PushCoordTarget(MapCoord{ x, y }));
+			buffer.ReplaceNumString(1, team.Tag.c_str());
+			buffer.ReplaceNumString(2, "Teamtype");
+			buffer.ReplaceNumString(3, team.ID.c_str());
+			InsertString(buffer, true, PushObjectTarget(ValidatorJumpType::Team, team.ID));
 		}
+	}
+
+	const auto& cells = MapObjects::Objects(MapObjects::Kind::CellTag);
+	for (int slot : cells.Ordered())
+	{
+		const auto& cell = *cells.At(slot);
+		if (logic.Get<Logic::Tag>(cell.Tag)) continue;
+		ppmfc::CString pos;
+		pos.Format("%d/%d", cell.X, cell.Y);
+		auto buffer = FetchLanguageString("MV_TagMissing", "Tag %1 missing (Linked by %2 %3)");
+		buffer.ReplaceNumString(1, cell.Tag.c_str());
+		buffer.ReplaceNumString(2, "Celltag");
+		buffer.ReplaceNumString(3, pos);
+		InsertString(buffer, true, PushCoordTarget(MapCoord{ cell.X, cell.Y }));
 	}
 
 	checkWaypointIndex();
@@ -313,7 +253,10 @@ void CMapValidatorExt::ValidateMapStructureChecks(BOOL& result)
 
 void CMapValidatorExt::ValidateOverlayLimit(BOOL& result)
 {
-	bool needNewIniFormat = CINIExt::CurrentDocument->GetInteger("Basic", "NewINIFormat", 4) > 4;
+	const bool preferVera20kFormat = ExtConfigs::Vera20kPlayerLocations
+		&& CMapData::Instance->MapWidthPlusHeight <= MapFormat::Vera20kMaxSpan;
+	bool needNewIniFormat = !preferVera20kFormat
+		&& CINIExt::CurrentDocument->GetInteger("Basic", "NewINIFormat", 4) > 4;
 	if (!needNewIniFormat)
 	{
 		for (const auto& cellExt : CMapDataExt::CellDataExts)
@@ -326,77 +269,75 @@ void CMapValidatorExt::ValidateOverlayLimit(BOOL& result)
 	}
 	if (needNewIniFormat)
 	{
-		this->InsertString(Translations::TranslateOrDefault("MV_OverlayLimit", "Overlay index exceeds 255, map will be saved with NewINIFormat = 5."), true);
+		if (ExtConfigs::Vera20kPlayerLocations
+			&& CMapData::Instance->MapWidthPlusHeight <= MapFormat::Vera20kMaxSpan)
+			InsertString(Translations::TranslateOrDefault("Vera20k.OverlayLimit",
+				"This map uses overlay IDs of 255 or higher, which VERA20k cannot read. It will be saved with NewINIFormat=5."), true);
+		else
+			InsertString(Translations::TranslateOrDefault("MV_OverlayLimit",
+				"Overlay index exceeds 255, map will be saved with NewINIFormat = 5."), true);
 	}
 }
 
 void CMapValidatorExt::ValidateStructureOverlapping(BOOL& result)
 {
-	std::vector<std::vector<std::string>> Occupied;
-	int length = CMapData::Instance->MapWidthPlusHeight;
-	length *= length;
-	Occupied.resize(length);
+	using namespace MapObjects;
+	const auto& buildings = Objects(Kind::Building);
+	auto& map = CMapData::Instance();
+	// Keep fallback records alive until the report strings have been built.
+	Pool unprojected(Kind::Building);
+	std::map<int, std::vector<const MapObjects::Object*>> overlaps;
 
-	if (auto pSection = CMapData::Instance->INI.GetSection("Structures"))
+	// The projection already covers rectangular and custom foundations. Only
+	// look at shared cells and preserve the original coordinate order of warnings.
+	if (buildings.Loaded() && buildings.Capacity() <= SHRT_MAX + 1)
 	{
-		for (const auto& [_, Data] : pSection->GetEntities())
+		for (const auto& [pos, cell] : CMapDataExt::GetColdEntries())
 		{
-			const auto splits = STDHelpers::SplitString(Data, 4);
-
-			// In the list, ignore it.
-			if (StructureOverlappingIgnores.count(splits[1].GetString()))
-				continue;
-
-			const int Index = CMapDataExt::GetBuildingTypeIndex(splits[1]);
-			const int Y = atoi(splits[3]);
-			const int X = atoi(splits[4]);
-			const auto& DataExt = CMapDataExt::BuildingDataExts[Index];
-
-			if (!DataExt.IsCustomFoundation())
+			if (cell.Structures.size() < 2 ||
+				!map.IsCoordInMap(map.GetXFromCoordIndex(pos), map.GetYFromCoordIndex(pos))) continue;
+			for (const auto& [slot, type] : cell.Structures)
 			{
-				for (int dx = 0; dx < DataExt.Height; ++dx)
-				{
-					for (int dy = 0; dy < DataExt.Width; ++dy)
-					{
-						MapCoord coord = { X + dx, Y + dy };
-						if (CMapData::Instance->IsCoordInMap(coord.X, coord.Y))
-							Occupied[CMapData::Instance->GetCoordIndex(coord.X, coord.Y)].emplace_back(splits[1].GetString());
-					}
-				}
-			}
-			else
-			{
-				for (const auto& block : *DataExt.Foundations)
-				{
-					MapCoord coord = { X + block.Y, Y + block.X };
-					if (CMapData::Instance->IsCoordInMap(coord.X, coord.Y))
-						Occupied[CMapData::Instance->GetCoordIndex(coord.X, coord.Y)].emplace_back(splits[1].GetString());
-				}
+				const auto* obj = buildings.At(slot);
+				if (obj && !StructureOverlappingIgnores.contains(obj->TypeID))
+					overlaps[pos].push_back(obj);
 			}
 		}
 	}
-
-	ppmfc::CString Format = this->FetchLanguageString(
-		"MV_OverlapStructures", "%1 structures overlap at (%2, %3): ");
-	for (int i = 0; i < length; ++i)
+	else
 	{
-		if (Occupied[i].size() > 1)
+		// An oversized input can contain objects beyond the host's signed index
+		// range. They still belong in the report, even without a render slot.
+		if (!buildings.Loaded()) ReadSection(map.INI, unprojected);
+		const auto& all = buildings.Loaded() ? buildings : unprojected;
+		for (int slot : all.Ordered())
 		{
-			int x = CMapData::Instance->GetXFromCoordIndex(i);
-			int y = CMapData::Instance->GetYFromCoordIndex(i);
-			auto buffer = Format;
-			buffer.ReplaceNumString(1, Occupied[i].size());
-			buffer.ReplaceNumString(2, y);
-			buffer.ReplaceNumString(3, x);
-			for (size_t k = 0; k < Occupied[i].size() - 1; ++k)
-			{
-				buffer += Occupied[i][k].c_str();
-				buffer += ", ";
-			}
-			buffer += Occupied[i].back().c_str();
-
-			this->InsertString(buffer, true, PushCoordTarget(MapCoord{ x, y }));
+			const auto* obj = all.At(slot);
+			if (StructureOverlappingIgnores.contains(obj->TypeID) ||
+				!CMapDataExt::IsCoordInFullMap(obj->X, obj->Y)) continue;
+			const auto index = CMapDataExt::GetBuildingTypeIndex(obj->TypeID);
+			CMapDataExt::BuildingDataExts[index].VisitFoundation([&](int dx, int dy) {
+				const auto x = obj->X + dx, y = obj->Y + dy;
+				if (map.IsCoordInMap(x, y)) overlaps[map.GetCoordIndex(x, y)].push_back(obj);
+			});
 		}
+	}
+
+	const auto format = FetchLanguageString("MV_OverlapStructures", "%1 structures overlap at (%2, %3): ");
+	for (const auto& [pos, objects] : overlaps)
+	{
+		if (objects.size() < 2) continue;
+		const int x = map.GetXFromCoordIndex(pos), y = map.GetYFromCoordIndex(pos);
+		auto buffer = format;
+		buffer.ReplaceNumString(1, objects.size());
+		buffer.ReplaceNumString(2, y);
+		buffer.ReplaceNumString(3, x);
+		for (size_t i = 0; i < objects.size(); ++i)
+		{
+			if (i) buffer += ", ";
+			buffer += objects[i]->TypeID.c_str();
+		}
+		InsertString(buffer, true, PushCoordTarget(MapCoord{ x, y }));
 	}
 }
 
@@ -506,79 +447,30 @@ void CMapValidatorExt::ValidateRepeatingTaskforce(BOOL& result)
 		"MV_ValidateRepeatingTaskforce_over5", "Taskforce - %1 has index over 5! They will be ignored by the game.");
 	ppmfc::CString Format2 = this->FetchLanguageString(
 		"MV_ValidateRepeatingTaskforce_repeat", "Taskforce - %1 has duplicate units! This will cause crash in game.");
-	if (auto pSection = CMapData::Instance->INI.GetSection("TaskForces"))
+	for (const auto& item : Logic::Current().Sorted(Logic::Kind::TaskForce))
 	{
-		for (auto& pair : pSection->GetEntities())
+		const auto& force = static_cast<const Logic::TaskForce&>(*item);
+		bool duplicate = false;
+		std::set<std::pair<int, FString>> entries;
+		for (const auto& member : force.Members)
 		{
-			if (auto pTaskforce = CMapData::Instance->INI.GetSection(pair.second))
+			if (member.Slot > 5)
 			{
-				for (auto& pair2 : pTaskforce->GetEntities())
-				{
-					if (atoi(pair2.first) > 5)
-					{
-						auto tmp = Format1;
-						tmp.ReplaceNumString(1, pair.second);
-						InsertString(tmp, true, PushObjectTarget(ValidatorJumpType::Taskforce, pair.second));
-						break;
-					}
-				}
-				std::vector<ppmfc::CString> taskforces;
-				bool end = false;
-				for (int i = 0; i < 6; i++)
-				{
-					
-					char buffer[10];
-					_itoa(i, buffer, 10);
-					auto pID = CMapData::Instance->INI.GetString(pair.second, buffer);
-					if (pID != "")
-					{
-						taskforces.push_back(pID);
-						for (size_t j = 0; j < taskforces.size() - 1; ++j) 
-						{
-							if (taskforces[j] == pID)
-							{
-								auto tmp = Format2;
-								tmp.ReplaceNumString(1, pair.second);
-								InsertStringAsError(tmp, PushObjectTarget(ValidatorJumpType::Taskforce, pair.second));
-								end = true;
-								break;
-							}
-						}
-					}
-					if (end)
-						break;
-				}
+				auto tmp = Format1;
+				tmp.ReplaceNumString(1, force.ID.c_str());
+				InsertString(tmp, true, PushObjectTarget(ValidatorJumpType::Taskforce, force.ID));
+				break;
 			}
-
+			if (!member.Unit.empty() && !entries.emplace(member.Count, member.Unit).second)
+				duplicate = true;
+		}
+		if (duplicate)
+		{
+			auto tmp = Format2;
+			tmp.ReplaceNumString(1, force.ID.c_str());
+			InsertStringAsError(tmp, PushObjectTarget(ValidatorJumpType::Taskforce, force.ID));
 		}
 	}
-}
-
-void CMapValidatorExt::ValidateLoopTrigger_loop(ppmfc::CString attachedTrigger)
-{
-
-	auto trigger2 = CMapData::Instance->INI.GetString("Triggers", attachedTrigger);
-	auto atoms2 = STDHelpers::SplitString(trigger2);
-	if (atoms2.size() < 3)
-		return;
-	auto& attachedTrigger2 = atoms2[1];
-	if (attachedTrigger2 == "<none>")
-		return;
-	for (auto& tri : AttachedTriggers)
-	{
-		if (tri == attachedTrigger2)
-		{
-			for (auto& tri2 : AttachedTriggers)
-			{
-				LoopedTriggers.push_back(tri2);
-			}
-			
-			return;
-		}
-	}
-	AttachedTriggers.push_back(attachedTrigger2);
-
-	ValidateLoopTrigger_loop(attachedTrigger2);
 }
 
 void CMapValidatorExt::ValidateLoopTrigger(BOOL& result)
@@ -586,40 +478,13 @@ void CMapValidatorExt::ValidateLoopTrigger(BOOL& result)
 	ppmfc::CString Format1 = this->FetchLanguageString(
 		"MV_ValidateLoopTrigger", "Trigger - %1 is in a loop of attached trigger! This will make game stuck.");
 
-	LoopedTriggers.clear();
-	if (auto pSection = CMapData::Instance->INI.GetSection("Triggers"))
+	for (const auto& loop : Logic::AttachmentCycles(Logic::Current()))
 	{
-		for (auto& pair : pSection->GetEntities())
-		{
-			AttachedTriggers.clear();
-			auto atoms = STDHelpers::SplitString(pair.second);
-			if (atoms.size() < 3)
-				continue;
-			auto& attachedTrigger = atoms[1];
-
-			if (attachedTrigger == "<none>")
-				continue;
-
-			AttachedTriggers.push_back(attachedTrigger);
-			ValidateLoopTrigger_loop(attachedTrigger);
-		}
+		auto tmp = Format1;
+		tmp.ReplaceNumString(1, loop.c_str());
+		InsertStringAsError(tmp, PushObjectTarget(ValidatorJumpType::Trigger, loop));
 	}
-	if (LoopedTriggers.size() > 0)
-	{
-		std::sort(LoopedTriggers.begin(), LoopedTriggers.end());
-		auto last = std::unique(LoopedTriggers.begin(), LoopedTriggers.end());
-		LoopedTriggers.erase(last, LoopedTriggers.end());
-
-		for (auto& loop : LoopedTriggers)
-		{
-			auto tmp = Format1;
-			tmp.ReplaceNumString(1, loop.c_str());
-			InsertStringAsError(tmp, PushObjectTarget(ValidatorJumpType::Trigger, loop));
-		}
-	}
-
 }
-
 
 void CMapValidatorExt::ValidateBaseNode(BOOL& result)
 {
@@ -717,67 +582,22 @@ void CMapValidatorExt::ValidateEmptyTeamTrigger(BOOL& result)
 	ppmfc::CString Format2 = this->FetchLanguageString(
 		"MV_ValidateEmptyTeamTriggerAction", "Action - %1 has wrong Team params! Please check.");
 
-	auto getLoadSectionName = [](const ppmfc::CString& index) {
-			ppmfc::CString result = "";
-			if (atoi(index) < 500)
-				return index;
-			if (auto pSectionNewParamTypes = CINI::FAData().GetSection("NewParamTypes"))
-			{
-				auto atoms3 = STDHelpers::SplitString(CINI::FAData().GetString("NewParamTypes", index), 4);
-				result = atoms3[0];
-			}
-			return result;
-		};
-	auto isTeam = [](const ppmfc::CString& param)
-	{
-		return param == "15" || param == "TeamTypes";
-	};
-	auto teamExists = [](ppmfc::CString team) {
-			if (auto pSection = CINIExt::CurrentDocument->GetSection("TeamTypes")) {
-				for (auto& pair : pSection->GetEntities()) {
-					if (pair.second == team)
-						return true;
-				}
-			}
-			return false;
-		};
+	ReferenceParameters parameters(CINI::FAData(), ExtraWindow::GetTranslatedSectionName);
+	const auto& teams = Logic::Current().All(Logic::Kind::Team);
+	const auto missingTeam = [&](const FString& id) { return !teams.contains(id); };
 
-	for (auto& triggerPair : CMapDataExt::Triggers)
+	for (auto& triggerPair : CMapDataExt::Triggers())
 	{
 		auto& trigger = triggerPair.second;
 		int badEvent = -1;
 		int badAction = -1;
 		for (size_t i = 0; i < trigger->Events.size(); ++i)
 		{
-			auto& thisEvent = trigger->Events[i];
-			auto eventInfos = FString::SplitString(CINI::FAData->GetString(ExtraWindow::GetTranslatedSectionName("EventsRA2"), thisEvent.EventNum, "MISSING,0,0,0,0,MISSING,0,1,0"), 8);
-			FString paramType[2];
-			paramType[0] = eventInfos[1];
-			paramType[1] = eventInfos[2];
-			std::vector<FString> pParamTypes[2];
-			pParamTypes[0] = FString::SplitString(CINI::FAData->GetString(ExtraWindow::GetTranslatedSectionName("ParamTypes"), paramType[0], "MISSING,0"));
-			pParamTypes[1] = FString::SplitString(CINI::FAData->GetString(ExtraWindow::GetTranslatedSectionName("ParamTypes"), paramType[1], "MISSING,0"));
-			FString thisTeam = "-1";
-			if (thisEvent.Params[0] == "2")
+			const auto& event = trigger->Events[i];
+			if (parameters.MatchEvent(event.EventNum, event.Params, ReferenceParameters::Kind::Team, missingTeam))
 			{
-				if (isTeam(getLoadSectionName(pParamTypes[0][1])))
-				{
-					thisTeam = thisEvent.Params[1];
-					if (!teamExists(thisTeam) && badEvent < 0) badEvent = (int)i;
-				}
-				if (isTeam(getLoadSectionName(pParamTypes[1][1])))
-				{
-					thisTeam = thisEvent.Params[2];
-					if (!teamExists(thisTeam) && badEvent < 0) badEvent = (int)i;
-				}
-			}
-			else
-			{
-				if (isTeam(getLoadSectionName(pParamTypes[1][1])))
-				{
-					thisTeam = thisEvent.Params[1];
-					if (!teamExists(thisTeam) && badEvent < 0) badEvent = (int)i;
-				}
+				badEvent = static_cast<int>(i);
+				break;
 			}
 		}
 		if (badEvent >= 0)
@@ -789,25 +609,11 @@ void CMapValidatorExt::ValidateEmptyTeamTrigger(BOOL& result)
 
 		for (size_t actionIndex = 0; actionIndex < trigger->Actions.size(); ++actionIndex)
 		{
-			auto& thisAction = trigger->Actions[actionIndex];
-			auto actionInfos = FString::SplitString(CINI::FAData->GetString(ExtraWindow::GetTranslatedSectionName("ActionsRA2"), thisAction.ActionNum, "MISSING,0,0,0,0,0,0,0,0,0,MISSING,0,1,0"), 13);
-			FString thisTeam = "-1";
-			FString paramType[7];
-			for (int i = 0; i < 7; i++)
-				paramType[i] = actionInfos[i + 1];
-
-			std::vector<FString> pParamTypes[6];
-			for (int i = 0; i < 6; i++)
-				pParamTypes[i] = FString::SplitString(CINI::FAData->GetString(ExtraWindow::GetTranslatedSectionName("ParamTypes"), paramType[i], "MISSING,0"));
-
-			for (int i = 0; i < 6; i++)
+			const auto& action = trigger->Actions[actionIndex];
+			if (parameters.GetAction(action.ActionNum).Matches(action.Params, ReferenceParameters::Kind::Team, missingTeam))
 			{
-				auto& param = pParamTypes[i];
-				if (isTeam(getLoadSectionName(param[1])))
-				{
-					thisTeam = thisAction.Params[i];
-					if (!teamExists(thisTeam) && badAction < 0) badAction = (int)actionIndex;
-				}
+				badAction = static_cast<int>(actionIndex);
+				break;
 			}
 		}
 		if (badAction >= 0)
@@ -915,18 +721,7 @@ bool CMapValidatorExt::JumpToObject(const ValidatorJumpTarget& target)
 	{
 	case ValidatorJumpType::Team:
 	{
-		if (CNewTeamTypes::GetHandle() == NULL)
-			CNewTeamTypes::Create(CFinalSunDlg::Instance);
-
-		auto dlg = ::GetDlgItem(CNewTeamTypes::GetHandle(), CNewTeamTypes::Controls::SelectedTeam);
-		auto index = ::SendMessage(dlg, CB_FINDSTRINGEXACT, 0, (LPARAM)ExtraWindow::GetTeamDisplayName(id).c_str());
-		if (index == CB_ERR)
-			return false;
-
-		::SendMessage(dlg, CB_SETCURSEL, index, NULL);
-		CNewTeamTypes::OnSelchangeTeamtypes();
-		::SetWindowPos(CNewTeamTypes::GetHandle(), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-		return true;
+		return CNewTeamTypes::JumpToTeam(CFinalSunDlg::Instance, id);
 	}
 
 	case ValidatorJumpType::Trigger:
@@ -965,33 +760,33 @@ bool CMapValidatorExt::JumpToObject(const ValidatorJumpTarget& target)
 
 	case ValidatorJumpType::Taskforce:
 	{
-		if (CNewTaskforce::GetHandle() == NULL)
-			CNewTaskforce::Create(CFinalSunDlg::Instance);
+		if (CNewTaskforce::Instance.GetHandle() == NULL)
+			CNewTaskforce::Instance.Create(CFinalSunDlg::Instance);
 
-		auto dlg = ::GetDlgItem(CNewTaskforce::GetHandle(), CNewTaskforce::Controls::SelectedTaskforce);
+		auto dlg = ::GetDlgItem(CNewTaskforce::Instance.GetHandle(), CNewTaskforce::Controls::SelectedTaskforce);
 		auto index = ::SendMessage(dlg, CB_FINDSTRINGEXACT, 0, (LPARAM)ExtraWindow::GetTeamDisplayName(id).c_str());
 		if (index == CB_ERR)
 			return false;
 
 		::SendMessage(dlg, CB_SETCURSEL, index, NULL);
-		CNewTaskforce::OnSelchangeTaskforce();
-		::SetWindowPos(CNewTaskforce::GetHandle(), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+		CNewTaskforce::Instance.OnSelchangeTaskforce();
+		::SetWindowPos(CNewTaskforce::Instance.GetHandle(), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
 		return true;
 	}
 
 	case ValidatorJumpType::Script:
 	{
-		if (CNewScript::GetHandle() == NULL)
-			CNewScript::Create(CFinalSunDlg::Instance);
+		if (CNewScript::Instance.GetHandle() == NULL)
+			CNewScript::Instance.Create(CFinalSunDlg::Instance);
 
-		auto dlg = ::GetDlgItem(CNewScript::GetHandle(), CNewScript::Controls::SelectedScript);
+		auto dlg = ::GetDlgItem(CNewScript::Instance.GetHandle(), CNewScript::Controls::SelectedScript);
 		auto index = ::SendMessage(dlg, CB_FINDSTRINGEXACT, 0, (LPARAM)ExtraWindow::GetTeamDisplayName(id).c_str());
 		if (index == CB_ERR)
 			return false;
 
 		::SendMessage(dlg, CB_SETCURSEL, index, NULL);
-		CNewScript::OnSelchangeScript();
-		::SetWindowPos(CNewScript::GetHandle(), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+		CNewScript::Instance.OnSelchangeScript();
+		::SetWindowPos(CNewScript::Instance.GetHandle(), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
 		return true;
 	}
 

@@ -1,4 +1,5 @@
 #include "Body.h"
+#include "Taskbar.h"
 #include <Helpers/Macro.h>
 #include "../../Helpers/Translations.h"
 #include "../../Helpers/TheaterHelpers.h"
@@ -21,11 +22,10 @@ DEFINE_HOOK(424654, CFinalSunDlg_OnInitDialog_SetMenuItemStateByDefault, 7)
     GET(CFinalSunDlgExt*, pThis, ESI);
 
     auto pMenu = pThis->GetMenu();
-    if (ExtConfigs::EnableDarkMode)
-    {
-        DarkTheme::EnableOwnerDrawMenu(*pMenu);
-        DarkTheme::InitializeMenuOverlay(pThis->GetSafeHwnd());
-    }
+    const HWND window = pThis->GetSafeHwnd();
+    DarkTheme::InitializeMainMenu(window);
+
+    EditorTaskbar::SetWindowIcons(window);
 
     auto check = [&pMenu, pThis](UINT id, UINT status)
     {
@@ -194,6 +194,7 @@ DEFINE_HOOK(43209D, CFinalSunDlg_Update_TranslateMenuItems, A)
     translateMenuItem(40139, "Menu.Edit.Taskforces");
     translateMenuItem(40150, "Menu.Edit.Scripts");
     translateMenuItem(40138, "Menu.Edit.Teams");
+    translateMenuItem(41283, "Menu.Edit.CombinedTeam");
     translateMenuItem(40156, "Menu.Edit.AITriggers");
     translateMenuItem(40048, "Menu.Edit.AITriggerEnable");
     translateMenuItem(40160, "Menu.Edit.LocalVariables");
@@ -605,6 +606,15 @@ DEFINE_HOOK(42459A, CFinalSunDlg_OnInitDialog_LoadMap, 6)
 DEFINE_HOOK(43307C, CFinalSunDlg_OnSize_Minimap, 5)
 {
     GET(UINT, nType, EAX);
+
+    // A map loaded while minimized has a sized but still hidden popup.
+    if ((nType == SIZE_RESTORED || nType == SIZE_MAXIMIZED) && CFinalSunDlgExt::HasMinimap
+        && CMapData::Instance->MapWidthPlusHeight)
+    {
+        const HWND minimap = CFinalSunDlg::Instance->MyViewFrame.Minimap.GetSafeHwnd();
+        if (minimap && !::IsWindowVisible(minimap))
+            ::ShowWindow(minimap, SW_SHOWNOACTIVATE);
+    }
 
     if (ExtConfigs::TileSetBrowserFloating && CFinalSunDlg::Instance->MyViewFrame.pTileSetBrowserFrame) {
         HWND hTileBrowser = CFinalSunDlg::Instance->MyViewFrame.pTileSetBrowserFrame->GetSafeHwnd();
