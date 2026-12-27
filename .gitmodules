@@ -17,3 +17,6 @@
 	path = MapGenerator
 	url = https://github.com/handama/MapGenerator
 	branch = fa2sp
+[submodule "FA2sp/Extra"]
+	path = FA2sp/Extra
+	url = https://github.com/Fly-Star-him/FA2SP-Extra.git
