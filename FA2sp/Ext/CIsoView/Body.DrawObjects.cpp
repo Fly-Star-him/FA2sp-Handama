@@ -33,6 +33,8 @@
 #include <type_traits>
 #include <CUpdateProgress.h>
 
+#include "../../Extra/GeneralLoad.h"
+
 static CRect window;
 static MapCoord VisibleCoordTL;
 static MapCoord VisibleCoordBR;
@@ -153,11 +155,11 @@ inline static void GetUnitImageID(FString &ImageID, const CUnitDataFS &obj, cons
 		int HP = obj.Health;
 		if (static_cast<int>((CMapDataExt::ConditionYellow + 0.001f) * 256) > HP)
 		{
-			ImageID = Variables::RulesMap.GetString(obj.TypeID, "Image.ConditionYellow", ImageID);
+			ImageID = GeneralLoad::LoadDamagedImage(obj.TypeID, ImageID, DamageType::Yellow);
 		}
 		if (static_cast<int>((CMapDataExt::ConditionRed + 0.001f) * 256) > HP)
 		{
-			ImageID = Variables::RulesMap.GetString(obj.TypeID, "Image.ConditionRed", ImageID);
+			ImageID = GeneralLoad::LoadDamagedImage(obj.TypeID, ImageID, DamageType::Red);
 		}
 		if (ExtConfigs::InGameDisplay_Water)
 		{
@@ -165,11 +167,11 @@ inline static void GetUnitImageID(FString &ImageID, const CUnitDataFS &obj, cons
 			{
 				if (static_cast<int>((CMapDataExt::ConditionYellow + 0.001f) * 256) > HP)
 				{
-					ImageID = Variables::RulesMap.GetString(obj.TypeID, "WaterImage.ConditionYellow", ImageID);
+					ImageID = GeneralLoad::LoadDamagedImage(obj.TypeID, ImageID, DamageType::YellowWater);
 				}
 				if (static_cast<int>((CMapDataExt::ConditionRed + 0.001f) * 256) > HP)
 				{
-					ImageID = Variables::RulesMap.GetString(obj.TypeID, "WaterImage.ConditionRed", ImageID);
+					ImageID = GeneralLoad::LoadDamagedImage(obj.TypeID, ImageID, DamageType::RedWater);
 				}
 			}
 		}

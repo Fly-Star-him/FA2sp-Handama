@@ -1,5 +1,7 @@
 #include "RendererTypes.h"
 
+#include "../../Extra/GeneralLoad.h"
+
 using namespace Renderer;
 
 const char* SmudgeType::IniSection = "SmudgeTypes";
@@ -297,16 +299,16 @@ void VehicleType::Init(FString_view id)
     if (auto pValue = Variables::RulesMap.TryGetString(ID, "WaterImage"))
         WaterImage = Renderer::GetOrCreateVehicle(*pValue);
     
-    if (auto pValue = Variables::RulesMap.TryGetString(ID, "Image.ConditionYellow"))
+    if (auto pValue = GeneralLoad::LoadDamagedImage(ID, DamageType::Yellow))
         ConditionYellowImage = Renderer::GetOrCreateVehicle(*pValue);
     
-    if (auto pValue = Variables::RulesMap.TryGetString(ID, "Image.ConditionRed"))
+    if (auto pValue = GeneralLoad::LoadDamagedImage(ID, DamageType::Red))
         ConditionRedImage = Renderer::GetOrCreateVehicle(*pValue);
     
-    if (auto pValue = Variables::RulesMap.TryGetString(ID, "WaterImage.ConditionYellow"))
+    if (auto pValue = GeneralLoad::LoadDamagedImage(ID, DamageType::YellowWater))
         ConditionYellowWaterImage = Renderer::GetOrCreateVehicle(*pValue);
     
-    if (auto pValue = Variables::RulesMap.TryGetString(ID, "WaterImage.ConditionRed"))
+    if (auto pValue = GeneralLoad::LoadDamagedImage(ID, DamageType::RedWater))
         ConditionRedWaterImage = Renderer::GetOrCreateVehicle(*pValue);
     
     if (auto pValue = Variables::RulesMap.TryGetString(ID, "UnloadingClass"))
@@ -352,11 +354,11 @@ void AircraftType::Init(FString_view id)
                 ShouldUseDefaultImage = false;
         }
     }
- 
-    if (auto pValue = Variables::RulesMap.TryGetString(ID, "Image.ConditionYellow"))
+
+    if (auto pValue = GeneralLoad::LoadDamagedImage(ID, DamageType::Yellow))
         ConditionYellowImage = Renderer::GetOrCreateAircraft(*pValue);
-    
-    if (auto pValue = Variables::RulesMap.TryGetString(ID, "Image.ConditionRed"))
+
+    if (auto pValue = GeneralLoad::LoadDamagedImage(ID, DamageType::Red))
         ConditionRedImage = Renderer::GetOrCreateAircraft(*pValue);
     
     if (ExtConfigs::UseDefaultUnitImage)

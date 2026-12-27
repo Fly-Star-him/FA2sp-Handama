@@ -61,6 +61,8 @@
 #include "../CIsoView/RendererTypes.h"
 #include "../CIsoView/DirectXCore.h"
 
+#include "../../Extra/GeneralLoad.h"
+
 int CMapDataExt::OreValue[4] { -1,-1,-1,-1 };
 unsigned short CMapDataExt::CurrentRenderBuildingStrength;
 std::vector<BuildingRenderData> CMapDataExt::BuildingRenderDatasFix;
@@ -804,9 +806,10 @@ static void LoadExtraBridgeSets(const std::vector<ppmfc::CString>& overlays)
         return it != overlays.end() && index < 0xFFFF ? static_cast<WORD>(index) : 0xFFFF;
     };
 
-    for (const char* key : {"ExtraBridgeSets", "ExtraWoodBridgeSets"})
-    {
-        const FString typesKey = FString(key) + ".Types";
+	for (const char* key : { "ExtraBridge","ExtraWoodBridge" })
+	{
+		const FString setsKey = FString(key) + "Sets";
+        const FString typesKey = FString(key) + "Types";
         const auto sets = FString::SplitStringTrimmed(theater->GetString("General", key));
         const auto types = FString::SplitStringTrimmed(theater->GetString("General", typesKey));
 
@@ -5280,6 +5283,8 @@ void CMapDataExt::InitializeAllHdmEdition(bool updateMinimap, bool reloadCellDat
 				}
 				ta.RotationAdjust = Variables::RulesMap.GetInteger(vr, "Rotation");
 			}
+
+			GeneralLoad::LoadExtraTechnos(ID);
 		};
 
 		for (auto& [_, ID] : Variables::RulesMap.GetSection("InfantryTypes"))

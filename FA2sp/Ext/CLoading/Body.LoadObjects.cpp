@@ -24,6 +24,8 @@
 #include "../CIsoView/DirectXCore.h"
 #include "../CFinalSunApp/Body.h"
 
+#include "../../Extra/GeneralLoad.h"
+
 std::vector<CLoadingExt::SHPUnionData> CLoadingExt::UnionSHP_Data[2];
 std::vector<CLoadingExt::SHPUnionData> CLoadingExt::UnionSHPShadow_Data[2];
 FHashMap<CLoadingExt::GameObjectType> CLoadingExt::ObjectTypes;
@@ -321,10 +323,10 @@ void CLoadingExt::LoadObjects(const FString& ID, GameObjectType eItemType)
 		LoadInfantry(ID);
 		break;
 	case CLoadingExt::GameObjectType::Terrain:
-		LoadTerrainOrSmudge(ID, true);
+		GeneralLoad::LoadTerrainOrSmudge(this, ID, true);
 		break;
 	case CLoadingExt::GameObjectType::Smudge:
-		LoadTerrainOrSmudge(ID, false);
+		GeneralLoad::LoadTerrainOrSmudge(this, ID, false);
 		break;
 	case CLoadingExt::GameObjectType::Vehicle:
 	{
@@ -889,6 +891,11 @@ void CLoadingExt::LoadBuilding_Normal(const FString& ID, bool loadAsGarrisonDama
 	{
 		loadAnimFrameShape(AnimKeys[i], IgnoreKeys[i]);
 	}
+	
+	for (int i = 0; i < GeneralLoad::AnimCount; ++i)
+	{
+		loadAnimFrameShape(GeneralLoad::AnimKeys[i], GeneralLoad::IgnoreKeys[i]);
+	}
 
 	FString DictName;
 
@@ -1416,6 +1423,11 @@ void CLoadingExt::LoadBuilding_Damaged(const FString& ID, bool loadAsRubble)
 	for (int i = 0; i < 9; ++i)
 	{
 		loadAnimFrameShape(AnimKeys[i], IgnoreKeys[i]);
+	}
+
+	for (int i = 0; i < GeneralLoad::AnimCount; ++i)
+	{
+		loadAnimFrameShape(GeneralLoad::AnimKeys[i], GeneralLoad::IgnoreKeys[i]);
 	}
 
 	FString DictName;
@@ -2295,8 +2307,8 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 				extraH[k] = H;
 			}
 
-			FString turFileName = ImageID + "tur.vxl";
-			FString turHVAName = ImageID + "tur.hva";
+			FString turFileName = GeneralLoad::LoadTurretOrBarrel(ID, ImageID, ImageID, false, false);
+			FString turHVAName = GeneralLoad::LoadTurretOrBarrel(ID, ImageID, ImageID, false, true);
 			if (ifvTurIndex > 0)
 			{
 				IFVTurrets[ID] = ifvTurIndex;
@@ -2334,8 +2346,8 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 				}
 			}
 
-			FString barlFileName = ImageID + "barl.vxl";
-			FString barlHVAName = ImageID + "barl.hva";
+			FString barlFileName = GeneralLoad::LoadTurretOrBarrel(ID, ImageID, ImageID, true, false);
+			FString barlHVAName = GeneralLoad::LoadTurretOrBarrel(ID, ImageID, ImageID, true, true);
 			if (VoxelDrawer::LoadVXLFile(barlFileName, useDepthBuffer))
 			{
 				if (VoxelDrawer::LoadHVAFile(barlHVAName))
@@ -2628,7 +2640,7 @@ void CLoadingExt::LoadVehicleOrAircraft(const FString& ID, int tiltType)
 		std::rotate(framesToRead.begin(), framesToRead.begin() + offset * targetFacings / 8, framesToRead.end());
 
 		FString FileName = ImageID + ".shp";
-		FString FileNameTurret = ImageID + "tur.shp";
+		FString FileNameTurret = GeneralLoad::LoadTurretOrBarrel(ID, ImageID, ImageID, false, false, true);
 
 		int KratosWeaponTurretFrameIndex = -1;
 		if (ifvWepIndex > 0)

@@ -289,7 +289,7 @@ private:
             vec.push_back(reinterpret_cast<intptr_t>(arg));
         }
         else {
-            static_assert(false, "Unsupported argument type for Format");
+            static_assert(noexcept(0), "Unsupported argument type for Format");
         }
     }
 
