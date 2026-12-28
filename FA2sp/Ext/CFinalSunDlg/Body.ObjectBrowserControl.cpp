@@ -2738,8 +2738,15 @@ void CViewObjectsExt::Redraw_Overlay()
             && (bridge.OverlayX >= 0xFF || bridge.OverlayY >= 0xFF))
             continue;
 
-        FString name = bridge.Name;
-        Translations::GetTranslationItem(name, name);
+        // Native bridge tools already cover the default concrete (0x18/0x19)
+        // and high wood (0xED/0xEE) overlay pairs.
+        if ((bridge.OverlayY == 0x18 && bridge.OverlayX == 0x19)
+            || (bridge.OverlayY == 0xED && bridge.OverlayX == 0xEE))
+            continue;
+
+        const FString overlayType = Variables::RulesMap.GetValueAt("OverlayTypes", bridge.OverlayY);
+        FString name = overlayType;
+        Translations::GetTranslationItem(overlayType, name);
         InsertingOverlay = bridge.OverlayY;
         InsertingOverlayData = 0;
         this->InsertString(name, Const_ExtraBridge + i, hTemp);

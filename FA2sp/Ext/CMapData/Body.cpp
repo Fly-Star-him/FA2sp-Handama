@@ -806,37 +806,66 @@ static void LoadExtraBridgeSets(const std::vector<ppmfc::CString>& overlays)
         return it != overlays.end() && index < 0xFFFF ? static_cast<WORD>(index) : 0xFFFF;
     };
 
-	for (const char* key : { "ExtraBridge","ExtraWoodBridge" })
+	struct ExtraBridgeKey
+	{
+		const char* Key;
+		const char* DefaultType;
+		WORD DefaultOverlayY;
+		WORD DefaultOverlayX;
+	};
+	// Default overlays are the native concrete bridge (0x18/0x19) and high wood bridge (0xED/0xEE).
+	constexpr ExtraBridgeKey bridgeKeys[] = {
+		{ "ExtraBridge", "BRIDGE1", 0x18, 0x19 },
+		{ "ExtraWoodBridge", "BRIDGEB1", 0xED, 0xEE }
+	};
+	for (const auto& [key, defaultType, defaultOverlayY, defaultOverlayX] : bridgeKeys)
 	{
 		const FString setsKey = FString(key) + "Sets";
         const FString typesKey = FString(key) + "Types";
-        const auto sets = FString::SplitStringTrimmed(theater->GetString("General", key));
+        const auto sets = FString::SplitStringTrimmed(theater->GetString("General", setsKey));
         const auto types = FString::SplitStringTrimmed(theater->GetString("General", typesKey));
 
-        for (size_t i = 0; i < std::min(sets.size(), types.size()); ++i)
+        for (size_t i = 0; i < sets.size(); ++i)
         {
-            if (sets[i].empty() && types[i].empty())
+            if (sets[i].empty())
                 continue;
 
             int tileSet = -1;
             const auto end = sets[i].data() + sets[i].size();
             const auto [ptr, error] = std::from_chars(sets[i].data(), end, tileSet);
-            if (error != std::errc{} || ptr != end || tileSet < 0 || !types[i].ends_with('1'))
+            if (error != std::errc{} || ptr != end || tileSet < 0)
             {
                 continue;
             }
 
             FString section;
             section.Format("TileSet%04d", tileSet);
-            auto overlayX = types[i];
-            overlayX.back() = '2';
-            const WORD y = findOverlay(types[i]);
-            const WORD x = findOverlay(overlayX);
-            if (theater->GetInteger(section, "TilesInSet", 0) <= 0 || y == 0xFFFF || x == 0xFFFF)
+            if (theater->GetInteger(section, "TilesInSet", 0) <= 0)
             {
                 continue;
             }
-            bridges.push_back({tileSet, y, x, theater->GetString(section, "SetName", types[i])});
+
+            const bool hasType = i < types.size() && !types[i].empty();
+
+            WORD y = defaultOverlayY;
+            WORD x = defaultOverlayX;
+            FString name = defaultType;
+            if (hasType)
+            {
+                if (types[i].back() != '1' && types[i].back() != '2')
+                    continue;
+
+                auto overlayY = types[i];
+                auto overlayX = types[i];
+                overlayY.back() = '1';
+                overlayX.back() = '2';
+                y = findOverlay(overlayY);
+                x = findOverlay(overlayX);
+                if (y == 0xFFFF || x == 0xFFFF)
+                    continue;
+                name = types[i];
+            }
+            bridges.push_back({tileSet, y, x, theater->GetString(section, "SetName", name)});
         }
     }
 }
