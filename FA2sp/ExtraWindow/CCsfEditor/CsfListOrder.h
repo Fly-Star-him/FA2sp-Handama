@@ -12,6 +12,7 @@ namespace Csf
         int file = -1, entry = -1;
         std::string key;
         int references = 0;
+        int group = 2; // 0 = map StringTables, 1 = rules StringTables, 2 = loaded CSF
     };
 
     struct ListOrder
@@ -37,6 +38,8 @@ namespace Csf
 
             const auto original = selected >= 0 ? rows[selected] : ListRow{};
             std::sort(rows.begin(), rows.end(), [&](const auto& a, const auto& b) {
+                if (a.group != b.group)
+                    return a.group < b.group;
                 int cmp = 0;
                 if (column == References)
                     cmp = a.references - b.references;

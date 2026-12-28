@@ -277,6 +277,25 @@ DEFINE_HOOK(48E541, CLoading_InitTMPs_LoadTileData, 7)
 	return 0;
 }
 
+DEFINE_HOOK(48DB50, CLoading_InitTMPs_TileSetExtension, 6)
+{
+	GET_STACK(int, tileSet, 0x24);
+	const auto it = CMapDataExt::TileSetExtensions.find(tileSet);
+	if (it != CMapDataExt::TileSetExtensions.end())
+	{
+		auto* pFilename = R->lea_Stack<ppmfc::CString*>(0x14);
+		if (pFilename)
+		{
+			FString filename = pFilename->GetString();
+			if (const auto dot = filename.find_last_of('.'); dot != std::string::npos)
+				filename.erase(dot);
+			filename += it->second;
+			*pFilename = filename.c_str();
+		}
+	}
+	return 0;
+}
+
 DEFINE_HOOK(491D86, CLoading_Release_TheaterIsDesert, 5)
 {
 	R->ESI(5);

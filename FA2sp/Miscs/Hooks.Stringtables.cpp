@@ -1,5 +1,6 @@
 #include <CMixFile.h>
 #include <CLoading.h>
+#include <CINI.h>
 #include <FAMemory.h>
 #include <CFinalSunApp.h>
 #include <CFinalSunDlg.h>
@@ -8,6 +9,7 @@
 #include "../FA2sp.h"
 #include "StringtableLoader.h"
 #include "CsfText.h"
+#include "Hooks.INI.h"
 
 #include <map>
 #include <fstream>
@@ -19,6 +21,10 @@
 
 wchar_t StringtableLoader::pStringBuffer[0x400] = {};
 FMap<FString> StringtableLoader::CSFFiles_Stringtable;
+FMap<FString> StringtableLoader::CSFBase_Stringtable;
+FMap<FString> StringtableLoader::MapStringTables;
+FMap<FString> StringtableLoader::MapStringTableRawKeys;
+FMap<FString> StringtableLoader::RulesStringTables;
 
 FString StringtableLoader::QueryUIName(const char* pRegName, bool bOnlyOneLine)
 {
@@ -99,6 +105,8 @@ void StringtableLoader::LoadCSFFiles()
 {
     AssetLookup::Batch batch("Stringtables");
     Files.clear();
+    CSFBase_Stringtable.clear();
+    CSFFiles_Stringtable.clear();
     ++Revision;
     char nameBuffer[0x400];
     if (CLoading::HasMdFile())
@@ -153,6 +161,159 @@ void StringtableLoader::LoadCSFFiles()
             LoadCSFFile(key, CINI::FAData->GetBool("ExtraStringtables", key));
         }
     }
+
+    LoadCustomStringTables();
+}
+
+static FString DecodeStringTableValue(const char* raw)
+{
+    FString result;
+    if (!raw)
+        return result;
+
+    for (const char* p = raw; *p; ++p)
+    {
+        if (*p == '\r' && p[1] == '\n')
+            continue;
+        if (*p == '\\' && p[1])
+        {
+            switch (p[1])
+            {
+            case 'n': result.push_back('\n'); ++p; continue;
+            case 't': result.push_back('\t'); ++p; continue;
+            case '\\': result.push_back('\\'); ++p; continue;
+            case ';': result.push_back(';'); ++p; continue;
+            default: break;
+            }
+        }
+        result.push_back(*p);
+    }
+    return result;
+}
+
+void StringtableLoader::LoadCustomStringTables()
+{
+    auto load = [](CINI* ini, FMap<FString>& target, FMap<FString>* rawKeys)
+    {
+        target.clear();
+        if (rawKeys)
+            rawKeys->clear();
+        if (!ini)
+            return;
+        auto pSection = ini->GetSection("StringTables");
+        if (!pSection)
+            return;
+        for (const auto& [rawKey, rawValue] : pSection->GetEntities())
+        {
+            const auto key = Csf::Key(rawKey.GetString());
+            if (key.empty())
+                continue;
+            target[key.c_str()] = DecodeStringTableValue(rawValue.GetString());
+            if (rawKeys)
+                (*rawKeys)[key.c_str()] = rawKey.GetString();
+        }
+    };
+
+    load(&CINI::Rules(), RulesStringTables, nullptr);
+    load(&CINIExt::CurrentDocument, MapStringTables, &MapStringTableRawKeys);
+
+    CSFFiles_Stringtable = CSFBase_Stringtable;
+    for (const auto& [key, value] : RulesStringTables)
+        CSFFiles_Stringtable[key] = value;
+    for (const auto& [key, value] : MapStringTables)
+        CSFFiles_Stringtable[key] = value;
+}
+
+static std::wstring NormalizeStringTableText(const std::wstring& text)
+{
+    std::wstring normalized;
+    normalized.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i)
+    {
+        if (text[i] == L'\r')
+        {
+            if (i + 1 < text.size() && text[i + 1] == L'\n')
+                ++i;
+            normalized.push_back(L'\n');
+        }
+        else
+        {
+            normalized.push_back(text[i]);
+        }
+    }
+    return normalized;
+}
+
+static FString EscapeStringTableText(const std::wstring& normalized)
+{
+    const std::string bytes = Csf::EncodeString(normalized, CP_ACP);
+    FString result;
+    result.reserve(bytes.size());
+    for (char ch : bytes)
+    {
+        switch (ch)
+        {
+        case '\\': result += "\\\\"; break;
+        case ';': result += "\\;"; break;
+        case '\n': result += "\\n"; break;
+        case '\t': result += "\\t"; break;
+        default: result.push_back(ch); break;
+        }
+    }
+    return result;
+}
+
+FString StringtableLoader::EncodeStringTableValue(const std::wstring& text)
+{
+    return EscapeStringTableText(NormalizeStringTableText(text));
+}
+
+void StringtableLoader::SetMapStringTable(const std::string& label, const std::wstring& text)
+{
+    const std::string key = Csf::Key(label);
+    if (key.empty())
+        return;
+
+    auto* document = &CINIExt::CurrentDocument;
+    FString writtenKey = label.c_str();
+    if (auto it = MapStringTableRawKeys.find(key.c_str()); it != MapStringTableRawKeys.end())
+        writtenKey = it->second;
+    else
+        MapStringTableRawKeys[key.c_str()] = writtenKey;
+
+    const std::wstring normalized = NormalizeStringTableText(text);
+    const FString encoded = EscapeStringTableText(normalized);
+    document->WriteString("StringTables", writtenKey.c_str(), encoded.c_str());
+    const FString decoded = Csf::EncodeString(normalized, CP_ACP).c_str();
+    MapStringTables[key.c_str()] = decoded;
+    CSFFiles_Stringtable[key.c_str()] = decoded;
+}
+
+void StringtableLoader::EraseMapStringTable(const std::string& label)
+{
+    const std::string key = Csf::Key(label);
+    if (key.empty())
+        return;
+
+    auto* document = &CINIExt::CurrentDocument;
+    FString writtenKey = key.c_str();
+    if (auto it = MapStringTableRawKeys.find(key.c_str()); it != MapStringTableRawKeys.end())
+        writtenKey = it->second;
+    document->DeleteKey("StringTables", writtenKey.c_str());
+    MapStringTableRawKeys.erase(key.c_str());
+    MapStringTables.erase(key.c_str());
+
+    CSFFiles_Stringtable.erase(key.c_str());
+    if (auto it = RulesStringTables.find(key.c_str()); it != RulesStringTables.end())
+        CSFFiles_Stringtable[key.c_str()] = it->second;
+    else if (auto it = CSFBase_Stringtable.find(key.c_str()); it != CSFBase_Stringtable.end())
+        CSFFiles_Stringtable[key.c_str()] = it->second;
+
+    if (MapStringTables.empty())
+    {
+        if (auto pSection = document->GetSection("StringTables"); pSection && !pSection->GetEntities().size())
+            document->DeleteSection("StringTables");
+    }
 }
 
 bool StringtableLoader::LoadCSFFile(const char* pName, bool fa2path)
@@ -161,7 +322,6 @@ bool StringtableLoader::LoadCSFFile(const char* pName, bool fa2path)
     file.name = AssetLookup::BaseName(pName);
     if (!AssetLookup::ReadLocated(pName, fa2path, file.original, file.path, file.archive))
         return false;
-
     if (!Csf::TextTable::Parse(Csf::FileFormat(file.name), file.original, file.data))
     {
         Logger::Error("Invalid string table: %s\n", pName);
@@ -169,7 +329,7 @@ bool StringtableLoader::LoadCSFFile(const char* pName, bool fa2path)
     }
     // The host hook and all editor queries use the merged in-memory table.
     for (const auto& entry : file.data.entries)
-        CSFFiles_Stringtable[Csf::Key(entry.label).c_str()] = Csf::EncodeString(entry.Text(), CP_ACP).c_str();
+        CSFBase_Stringtable[Csf::Key(entry.label).c_str()] = Csf::EncodeString(entry.Text(), CP_ACP).c_str();
     Files.emplace_back(std::move(file));
     return true;
 }

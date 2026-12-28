@@ -543,11 +543,31 @@ void CINIExt::LoadINIExt(uint8_t* pFile, size_t fileSize, const char* lpSection,
                 }
                 continue;
             }
-
+            
             // -------------------  Key=Value -------------------
             if (current.section) {
+                const bool escapedComment = _stricmp(CurrentSectionName.c_str(), "StringTables") == 0;
+                auto comment = FString::npos;
+                if (!escapedComment)
+                    comment = line.find(';');
+                else
+                {
+                    for (size_t i = 0; i < line.size(); ++i)
+                    {
+                        if (line[i] != ';')
+                            continue;
+                        size_t backslashes = 0;
+                        for (size_t j = i; j > 0 && line[j - 1] == '\\'; --j)
+                            ++backslashes;
+                        if ((backslashes & 1) == 0)
+                        {
+                            comment = i;
+                            break;
+                        }
+                    }
+                }
                 FString inlineComment;
-                if (const auto comment = line.find(';'); comment != FString::npos) {
+                if (comment != FString::npos) {
                     if (keepComment)
                         inlineComment.assign(line, comment + 1);
                     line.resize(comment);

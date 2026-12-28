@@ -718,13 +718,29 @@ void ExtraWindow::LoadParam_Scenarios(VirtualComboBoxEx& vcb)
 #define MAX_COMBOBOX_STRING_LENGTH 128
 void ExtraWindow::LoadParam_Stringtables(VirtualComboBoxEx& vcb)
 {
-    for (auto& x : StringtableLoader::CSFFiles_Stringtable)
+    auto add = [&](const FString& key, const FString& text, COLORREF color)
     {
         char buffer[MAX_COMBOBOX_STRING_LENGTH + 1];
-        _tcsncpy(buffer, x.first + " - " + x.second, MAX_COMBOBOX_STRING_LENGTH);
+        const FString item = key + " - " + text;
+        _tcsncpy(buffer, item.c_str(), MAX_COMBOBOX_STRING_LENGTH);
         buffer[MAX_COMBOBOX_STRING_LENGTH] = _T('\0');
-        vcb.AddString(buffer);
-    }
+        vcb.AddString(buffer, color);
+    };
+
+    const auto& customMap = StringtableLoader::MapStringTables;
+    const auto& customRules = StringtableLoader::RulesStringTables;
+    const COLORREF MapColor = ExtConfigs::EnableDarkMode ? RGB(215, 172, 112) : RGB(138, 84, 22);
+    const COLORREF RulesColor = ExtConfigs::EnableDarkMode ? RGB(132, 184, 222) : RGB(32, 102, 148);
+
+    for (const auto& [key, text] : customMap)
+        add(key, text, MapColor);
+    for (const auto& [key, text] : customRules)
+        if (!customMap.contains(key))
+            add(key, text, RulesColor);
+
+    for (const auto& [key, text] : StringtableLoader::CSFFiles_Stringtable)
+        if (!customMap.contains(key) && !customRules.contains(key))
+            add(key, text, CLR_INVALID);
 }
 
 void ExtraWindow::LoadParams_Houses(VirtualComboBoxEx& vcb, bool multiOnly, bool countries, bool players,

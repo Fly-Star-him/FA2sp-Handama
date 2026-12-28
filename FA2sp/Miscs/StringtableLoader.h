@@ -10,6 +10,10 @@ class StringtableLoader
 public:
     static void LoadCSFFiles();
     static bool LoadCSFFile(const char* pName, bool fa2path = false);
+    static void LoadCustomStringTables();
+    static FString EncodeStringTableValue(const std::wstring& text);
+    static void SetMapStringTable(const std::string& label, const std::wstring& text);
+    static void EraseMapStringTable(const std::string& label);
     struct File
     {
         std::string name, path, archive, original;
@@ -20,5 +24,9 @@ public:
     static FString QueryUIName(const char* pRegName, bool bOnlyOneLine = false);
 
     static FMap<FString> CSFFiles_Stringtable;
+    static FMap<FString> CSFBase_Stringtable;
+    static FMap<FString> MapStringTables;
+    static FMap<FString> MapStringTableRawKeys;
+    static FMap<FString> RulesStringTables;
     static wchar_t pStringBuffer[0x400];
 };

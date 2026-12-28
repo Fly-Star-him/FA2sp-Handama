@@ -1071,6 +1071,7 @@ public:
     static std::unordered_set<int> TunnelTileSets;
     static std::unordered_set<int> NoHeightRedrawTileSets;
     static std::unordered_map<int, Palette*> TileSetPalettes;
+    static std::unordered_map<int, FString> TileSetExtensions;
     static int NewINIFormat;
     static int X_PLUS_Y_LIMIT;
 

@@ -5,6 +5,7 @@
 
 #include "../../Miscs/MapLighting.h"
 #include "../../Miscs/SaveMap.h"
+#include "../../Miscs/StringtableLoader.h"
 
 #include <CFinalSunApp.h>
 #include <CFinalSunDlg.h>
@@ -157,6 +158,7 @@ std::unordered_set<int> CMapDataExt::RedrawExtraTileSets;
 std::unordered_set<int> CMapDataExt::TunnelTileSets;
 std::unordered_set<int> CMapDataExt::NoHeightRedrawTileSets;
 std::unordered_map<int, Palette*> CMapDataExt::TileSetPalettes;
+std::unordered_map<int, FString> CMapDataExt::TileSetExtensions;
 int CMapDataExt::NewINIFormat = 4;
 int CMapDataExt::X_PLUS_Y_LIMIT = 1024;
 
@@ -2880,6 +2882,7 @@ void CMapDataExt::InitializeTileDataInfo()
 	TunnelTileSets.clear();
 	CMapDataExt::NoHeightRedrawTileSets.clear();
 	CMapDataExt::TileSetPalettes.clear();
+	CMapDataExt::TileSetExtensions.clear();
 
 	if (auto theater = CINI::CurrentTheater())
 	{
@@ -2919,6 +2922,17 @@ void CMapDataExt::InitializeTileDataInfo()
 				else
 				{
 					CMapDataExt::TileSetPalettes[index] = &CMapDataExt::Palette_ISO;
+				}
+				if (theater->KeyExists(sName, "Extension"))
+				{
+					FString extension = theater->GetString(sName, "Extension");
+					extension.Trim();
+					if (!extension.empty())
+					{
+						if (extension.front() != '.')
+							extension.insert(extension.begin(), '.');
+						CMapDataExt::TileSetExtensions[index] = extension;
+					}
 				}
 			}
 			else break;
@@ -3050,10 +3064,13 @@ void CMapDataExt::InitializeTileDataInfo()
 				{
 					customPal = CINI::CurrentTheater->GetString(sectionName, "CustomPalette", "iso");
 				}
+				FString ext = CLoadingExt::GetExtension()->GetFileExtension();
+				if (auto it = TileSetExtensions.find(index); it != TileSetExtensions.end())
+					ext = it->second;
 				if (customPal == "iso")
-					CLoadingExt::LoadShp(imageName, anim.AnimName + CLoadingExt::GetExtension()->GetFileExtension(), &Palette_ISO_NoTint, 0);
+					CLoadingExt::LoadShp(imageName, anim.AnimName + ext, &Palette_ISO_NoTint, 0);
 				else
-					CLoadingExt::LoadShp(imageName, anim.AnimName + CLoadingExt::GetExtension()->GetFileExtension(), customPal, 0);
+					CLoadingExt::LoadShp(imageName, anim.AnimName + ext, customPal, 0);
 				anim.ImageName = imageName;
 			}
 		}
@@ -4848,6 +4865,8 @@ void CMapDataExt::InitializeAllHdmEdition(bool updateMinimap, bool reloadCellDat
 {
 	Logger::Debug("CMapDataExt::InitializeAllHdmEdition() Called with parameter %d %d %d.\n", updateMinimap, reloadCellDataExt, reloadImages);
 	
+	StringtableLoader::LoadCustomStringTables();
+
 	if (updateMinimap && reloadCellDataExt && reloadImages)
 		CTileSetBrowserFrameExt::TerrainDlgLoaded = false;
 

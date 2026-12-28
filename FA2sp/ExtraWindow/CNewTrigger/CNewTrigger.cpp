@@ -484,7 +484,11 @@ void CNewTrigger::Update(HWND& hWnd, bool UpdateTrigger)
     SendMessage(hType, CB_ADDSTRING, 0, (FString("2 - ") + Translations::TranslateOrDefault("TriggerRepeatType.RepeatingOr", "Repeating OR")));
 
     ExtraWindow::ClearComboKeepText(hHouse);
-    if (CMapData::Instance->IsMultiOnly() && ExtConfigs::PlayerAtXForTriggers)
+    if (!CMapData::Instance->IsMultiOnly())
+    {
+        vcbHouse.AddString("<Player>");
+    }
+    else if (ExtConfigs::PlayerAtXForTriggers)
     {
         vcbHouse.AddString("<Player @ A>");
         vcbHouse.AddString("<Player @ B>");
