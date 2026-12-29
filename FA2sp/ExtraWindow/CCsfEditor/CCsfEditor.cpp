@@ -29,7 +29,6 @@
 #include <CFinalSunApp.h>
 #include <commdlg.h>
 #include <filesystem>
-#include <set>
 #include "../../Miscs/CsfStorage.h"
 
 namespace
@@ -40,16 +39,9 @@ namespace
     struct WorkingFile : File
     {
         enum class CustomKind : uint8_t { None, Map, Rules };
-        struct PendingMapValue
-        {
-            std::string label;
-            std::wstring text;
-        };
         bool dirty = false;
         bool detached = false;
         CustomKind custom = CustomKind::None;
-        std::map<std::string, PendingMapValue> mapWrites;
-        std::set<std::string> mapDeletes;
         Csf::EditState edits;
 
         void updateDirty(size_t edited = std::string::npos)
@@ -432,36 +424,11 @@ namespace
         return true;
     }
 
-    bool commitMapCustom(int index)
-    {
-        auto& file = files[index];
-        if (file.custom != WorkingFile::CustomKind::Map)
-            return false;
-        for (const auto& key : file.mapDeletes)
-            StringtableLoader::EraseMapStringTable(key);
-        for (const auto& [_, edit] : file.mapWrites)
-            StringtableLoader::SetMapStringTable(edit.label, edit.text);
-        file.mapDeletes.clear();
-        file.mapWrites.clear();
-        file.edits = {};
-        file.dirty = false;
-        return true;
-    }
-
-    void commitAllMapCustom()
-    {
-        for (int i = 0; i < static_cast<int>(files.size()); ++i)
-            if (files[i].custom == WorkingFile::CustomKind::Map && files[i].dirty)
-                commitMapCustom(i);
-    }
-
     bool save(int index, bool saveAs)
     {
         if (!writable(index) || (!saveAs && !files[index].dirty))
             return false;
         auto& file = files[index];
-        if (file.custom == WorkingFile::CustomKind::Map)
-            return saveAs ? false : commitMapCustom(index);
         auto path = destination(file);
         if (saveAs && (!choosePath(path) || !available(path, index)))
             return false;
@@ -575,7 +542,6 @@ namespace
 
     bool confirmChanges()
     {
-        commitAllMapCustom();
         if (!pending())
             return true;
         switch (prompt(tr("CsfConfirm", "Save changes? No discards all unsaved CSF edits."),
@@ -1060,10 +1026,7 @@ namespace
         if (f.custom == WorkingFile::CustomKind::Map)
         {
             entry.SetText(std::move(value));
-            const auto key = Csf::Key(entry.label);
-            f.mapWrites[key] = {entry.label, entry.Text()};
-            f.mapDeletes.erase(key);
-            f.dirty = true;
+            StringtableLoader::SetMapStringTable(entry.label, entry.Text());
         }
         else
         {
@@ -1174,10 +1137,7 @@ BOOL CALLBACK CCsfEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
             if (wf.custom == WorkingFile::CustomKind::Map)
             {
                 wf.data.entries.erase(wf.data.entries.begin() + rows[selected].entry);
-                const auto deleteKey = Csf::Key(rows[selected].key);
-                wf.mapWrites.erase(deleteKey);
-                wf.mapDeletes.insert(deleteKey);
-                wf.dirty = true;
+                StringtableLoader::EraseMapStringTable(rows[selected].key);
             }
             else
             {
@@ -1238,12 +1198,8 @@ BOOL CALLBACK CCsfEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
                 entries[rowIndex].label = request.label;
                 if (mapCustom)
                 {
-                    const auto oldKey = Csf::Key(oldLabel);
-                    const auto newKey = Csf::Key(request.label);
-                    wf.mapWrites.erase(oldKey);
-                    wf.mapDeletes.insert(oldKey);
-                    wf.mapWrites[newKey] = {request.label, entries[rowIndex].Text()};
-                    wf.dirty = true;
+                    StringtableLoader::EraseMapStringTable(oldLabel);
+                    StringtableLoader::SetMapStringTable(request.label, entries[rowIndex].Text());
                 }
             }
             else if (request.file >= 0 || entries.empty() || Csf::Key(entries.front().label) != Csf::Key(request.label))
@@ -1256,10 +1212,7 @@ BOOL CALLBACK CCsfEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
                 if (mapCustom)
                 {
                     const auto& added = entries.back();
-                    const auto newKey = Csf::Key(added.label);
-                    wf.mapDeletes.erase(newKey);
-                    wf.mapWrites[newKey] = {added.label, added.Text()};
-                    wf.dirty = true;
+                    StringtableLoader::SetMapStringTable(added.label, added.Text());
                 }
             }
             key = Csf::Key(request.label);
@@ -1393,13 +1346,6 @@ void CCsfEditor::OnViewerSelectedChange(NMHDR* header)
     if (!(change->uChanged & LVIF_STATE) || !(change->uNewState & LVIS_SELECTED)
         || change->iItem < 0 || change->iItem >= rows.size())
         return;
-    if (selected >= 0 && selected < static_cast<int>(rows.size()))
-    {
-        const int previousFile = rows[selected].file;
-        if (previousFile >= 0 && previousFile < static_cast<int>(files.size())
-            && files[previousFile].custom == WorkingFile::CustomKind::Map && files[previousFile].dirty)
-            commitMapCustom(previousFile);
-    }
     refreshing = true;
     selected = change->iItem;
     auto& row = rows[selected];
@@ -1474,7 +1420,6 @@ void CCsfEditor::OnClickApply()
 
 void CCsfEditor::OnEditchangeSearch()
 {
-    commitAllMapCustom();
     char buffer[512]{ 0 };
     GetWindowText(hSearch, buffer, 511);
     m_SearchText = buffer;

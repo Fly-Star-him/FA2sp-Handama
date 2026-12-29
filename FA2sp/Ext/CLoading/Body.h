@@ -512,6 +512,7 @@ struct MixEntry {
 struct MixFile {
 	std::string path;
 	FILE* fp = nullptr;
+	void* reader = nullptr;
 	std::vector<MixEntry> entries;
 	bool isNested = false; 
 	uint32_t baseOffset = 0;

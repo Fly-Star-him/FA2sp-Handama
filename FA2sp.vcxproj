@@ -251,6 +251,7 @@
     <ClCompile Include="FA2sp\ExtraWindow\CNewPropertyInfantry\CNewPropertyInfantry.cpp" />
     <ClCompile Include="FA2sp\ExtraWindow\CNewPropertyUnit\CNewPropertyUnit.cpp" />
     <ClCompile Include="FA2sp\Extra\GeneralLoad.cpp" />
+    <ClCompile Include="FA2sp\Extra\MixCrypt.cpp" />
     <ClCompile Include="FA2sp\Ext\CAITriggerTypesEnable\Body.cpp" />
     <ClCompile Include="FA2sp\Ext\CBasic\Hooks.cpp" />
     <ClCompile Include="FA2sp\Ext\CChangeMapSize\Hooks.cpp" />
@@ -353,6 +354,7 @@
     <ClCompile Include="FA2sp\LogicObjects\Document.cpp" />
     <ClCompile Include="FA2sp\LogicObjects\LogicHost.cpp" />
     <ClInclude Include="FA2sp\Extra\GeneralLoad.h" />
+    <ClInclude Include="FA2sp\Extra\MixCrypt.h" />
     <ClInclude Include="FA2sp\LogicObjects\LogicHost.h" />
     <ClCompile Include="FA2sp\MapObjects\ObjectStore.cpp" />
     <ClCompile Include="FA2sp\MapObjects\ObjectIni.cpp" />

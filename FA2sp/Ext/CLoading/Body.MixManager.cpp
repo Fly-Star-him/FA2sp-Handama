@@ -12,6 +12,7 @@
 #include <openssl/bn.h>
 #include <openssl/blowfish.h>
 #include "../../FA2sp.h"
+#include "../../Extra/MixCrypt.h"
 
 namespace MinInfo
 {
@@ -577,12 +578,25 @@ bool MixLoader::LoadTopMix(const std::string& path)
 
     setvbuf(fin, nullptr, _IONBF, 0);
 
-    auto entries = MinInfo::GetMixInfo(path);
-
     MixFile mf;
     mf.path = path;
-    mf.fp = fin;
-    mf.entries = std::move(entries);
+    unsigned int logicalSize = 0;
+    void* reader = MixCrypt::Open(path.c_str(), logicalSize);
+    if (reader) {
+        fclose(fin);
+        mf.reader = reader;
+        std::vector<MixCrypt::Entry> readerEntries;
+        if (!MixCrypt::Entries(reader, readerEntries)) {
+            MixCrypt::Close(reader);
+            mf.reader = nullptr;
+            return false;
+        }
+        MixCrypt::CopyEntries(readerEntries, mf.entries);
+    }
+    else {
+        mf.fp = fin;
+        mf.entries = MinInfo::GetMixInfo(path);
+    }
     mf.isNested = false;
     mf.baseOffset = 0;
 
@@ -600,15 +614,20 @@ bool MixLoader::LoadNestedMix(MixFile& parent, const MixEntry& entry)
 {
     MixFile mf;
     mf.path = parent.path;
-    mf.fp = fopen(parent.path.c_str(), "rb");
-    if (!mf.fp) return false;
-
-    setvbuf(mf.fp, nullptr, _IONBF, 0);
-
-    auto entries = MinInfo::GetMixInfoFromRange(parent.path, entry.offset, entry.size);
-    mf.entries = std::move(entries);
     mf.isNested = true;
     mf.baseOffset = entry.offset;
+    if (parent.reader) {
+        mf.reader = parent.reader;
+        std::vector<MixCrypt::Entry> readerEntries;
+        if (!MixCrypt::Entries(mf.reader, entry.offset, entry.size, readerEntries)) return false;
+        MixCrypt::CopyEntries(readerEntries, mf.entries);
+    }
+    else {
+        mf.fp = fopen(parent.path.c_str(), "rb");
+        if (!mf.fp) return false;
+        setvbuf(mf.fp, nullptr, _IONBF, 0);
+        mf.entries = MinInfo::GetMixInfoFromRange(parent.path, entry.offset, entry.size);
+    }
 
     for (uint32_t i = 0; i < mf.entries.size(); ++i) {
         const auto& e = mf.entries[i];
@@ -737,13 +756,20 @@ bool MixLoader::LoadFileInto(const std::string& fileName,
         entry = &file->entries[it->second.entryIndex];
     }
 
-    if (!file->fp)
-        file->fp = fopen(file->path.c_str(), "rb");
-    if (!file->fp || !SeekFile64(file->fp, static_cast<int64_t>(entry->offset)))
-        return false;
     auto* data = allocate(entry->size);
-    if (!data || fread(data, 1, entry->size, file->fp) != entry->size)
-        return false;
+    if (!data) return false;
+    if (file->reader) {
+        if (!MixCrypt::Read(file->reader, entry->offset, data, entry->size))
+            return false;
+    }
+    else {
+        if (!file->fp)
+            file->fp = fopen(file->path.c_str(), "rb");
+        if (!file->fp || !SeekFile64(file->fp, static_cast<int64_t>(entry->offset)))
+            return false;
+        if (fread(data, 1, entry->size, file->fp) != entry->size)
+            return false;
+    }
 #ifndef NDEBUG
     Logger::Raw("Loaded from ExtMixLoader, file_path = [%s], data_offset = [%d]. ", file->path, entry->offset);
 #endif
@@ -769,6 +795,10 @@ bool MixLoader::ExtractFile(const std::string& fileName, const std::string& outP
 void MixLoader::Clear() 
 {
     for (auto& mf : mixFiles) {
+        if (mf.reader) {
+            MixCrypt::Close(mf.reader);
+            mf.reader = nullptr;
+        }
         if (mf.fp) {
             fclose(mf.fp);
             mf.fp = nullptr;
