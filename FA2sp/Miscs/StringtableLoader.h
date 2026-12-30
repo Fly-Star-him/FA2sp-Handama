@@ -11,6 +11,7 @@ public:
     static void LoadCSFFiles();
     static bool LoadCSFFile(const char* pName, bool fa2path = false);
     static void LoadCustomStringTables();
+    static void RefreshEditors(bool refreshIniEditor = true, bool refreshCsfEditor = true);
     static FString EncodeStringTableValue(const std::wstring& text);
     static void SetMapStringTable(const std::string& label, const std::wstring& text);
     static void EraseMapStringTable(const std::string& label);

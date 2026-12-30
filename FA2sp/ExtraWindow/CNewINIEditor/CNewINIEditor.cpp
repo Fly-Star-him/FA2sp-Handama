@@ -20,6 +20,7 @@
 #include <numeric>
 #include "../../Helpers/Helper.h"
 #include "../../MapObjects/ObjectIni.h"
+#include "../../Miscs/StringtableLoader.h"
 
 HWND CNewINIEditor::m_hwnd;
 CFinalSunDlg* CNewINIEditor::m_parent;
@@ -1149,6 +1150,12 @@ int CNewINIEditor::FindLBTextCaseSensitive(HWND hwndCtl, const char* searchStrin
 
 void CNewINIEditor::UpdateGameObject(const char* lpSectionName)
 {
+    if (_stricmp(lpSectionName, "StringTables") == 0)
+    {
+        StringtableLoader::LoadCustomStringTables();
+        StringtableLoader::RefreshEditors(false, true);
+        return;
+    }
     if (_stricmp(lpSectionName, "AudioVisual") == 0)
     {
         CMapDataExt::UpdateExtraLighting();
@@ -1209,6 +1216,8 @@ void CNewINIEditor::UpdateAllGameObject()
     CMapDataExt::UpdateAnnotation();
     CMapDataExt::UpdateGeometricAnnotation();
     CMapDataExt::UpdateMapSectionIndicies("Countries");
+    StringtableLoader::LoadCustomStringTables();
+    StringtableLoader::RefreshEditors(false, true);
 
     ::RedrawWindow(CFinalSunDlg::Instance->MyViewFrame.pIsoView->m_hWnd, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
     ::RedrawWindow(CFinalSunDlg::Instance->MyViewFrame.Minimap.m_hWnd, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);

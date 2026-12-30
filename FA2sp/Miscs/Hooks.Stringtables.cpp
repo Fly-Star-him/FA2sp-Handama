@@ -15,9 +15,12 @@
 #include <fstream>
 #include "../Helpers/TheaterHelpers.h"
 #include "../Ext/CFinalSunApp/Body.h"
+#include "../Ext/CFinalSunDlg/Body.h"
 #include "../Ext/CLoading/Body.h"
-#include "Hooks.INI.h"
 #include "../Ext/CLoading/AssetLookup.h"
+#include "../ExtraWindow/CCsfEditor/CCsfEditor.h"
+#include "../ExtraWindow/CNewINIEditor/CNewINIEditor.h"
+#include "../ExtraWindow/CNewTrigger/CNewTrigger.h"
 
 wchar_t StringtableLoader::pStringBuffer[0x400] = {};
 FMap<FString> StringtableLoader::CSFFiles_Stringtable;
@@ -222,6 +225,28 @@ void StringtableLoader::LoadCustomStringTables()
         CSFFiles_Stringtable[key] = value;
     for (const auto& [key, value] : MapStringTables)
         CSFFiles_Stringtable[key] = value;
+    ++Revision;
+}
+
+void StringtableLoader::RefreshEditors(bool refreshIniEditor, bool refreshCsfEditor)
+{
+    if (CFinalSunDlg::Instance)
+    {
+        if (auto view = (CViewObjectsExt*)CFinalSunDlg::Instance->MyViewFrame.pViewObjects)
+            view->Redraw();
+    }
+    for (auto& trigger : CNewTrigger::Instance)
+    {
+        if (IsWindowVisible(trigger.GetHandle()))
+        {
+            trigger.OnSelchangeEventListbox(false);
+            trigger.OnSelchangeActionListbox(false);
+        }
+    }
+    if (refreshIniEditor && CNewINIEditor::GetHandle() && IsWindowVisible(CNewINIEditor::GetHandle()))
+        ::SendMessage(CNewINIEditor::GetHandle(), 114514, 0, 0);
+    if (refreshCsfEditor && CCsfEditor::GetHandle() && IsWindowVisible(CCsfEditor::GetHandle()))
+        ::SendMessage(CCsfEditor::GetHandle(), 114516, 0, 0);
 }
 
 static std::wstring NormalizeStringTableText(const std::wstring& text)

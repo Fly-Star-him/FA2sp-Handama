@@ -18,6 +18,7 @@
 #include "../CObjectSearch/CObjectSearch.h"
 #include "../CSearhReference/CSearhReference.h"
 #include "../CNewTrigger/CNewTrigger.h"
+#include "../CNewINIEditor/CNewINIEditor.h"
 #include "../../Miscs/StringtableLoader.h"
 #include "../../Miscs/DialogStyle.h"
 #include "../../Ext/CFinalSunApp/Body.h"
@@ -70,6 +71,7 @@ namespace
     unsigned revision = 0;
     bool refreshing = false;
     bool followingSelection = false;
+    bool mapCustomChanged = false;
     HWND dialog;
     HWND sourceTip;
     std::string sourceDetails;
@@ -104,6 +106,20 @@ namespace
         return row <= 0 ? -1 : static_cast<int>(SendMessage(combo, CB_GETITEMDATA, row, 0));
     }
     int current() { return selected < 0 ? filter() : rows[selected].file; }
+    int mapCustomIndex()
+    {
+        for (int i = 0; i < static_cast<int>(files.size()); ++i)
+            if (files[i].custom == WorkingFile::CustomKind::Map)
+                return i;
+        return -1;
+    }
+    void flushMapCustomChanges()
+    {
+        if (!mapCustomChanged)
+            return;
+        mapCustomChanged = false;
+        StringtableLoader::RefreshEditors(true, false);
+    }
     bool writable(int index)
     {
         return index >= 0 && index < files.size()
@@ -274,7 +290,7 @@ namespace
         EnableWindow(control(UI::SaveAll), pending() != 0);
         EnableWindow(control(UI::Rename), edit && selected >= 0);
         EnableWindow(control(UI::Delete), edit && selected >= 0);
-        EnableWindow(control(UI::Clone), selected >= 0 && i >= 0 && edit);
+        EnableWindow(control(UI::Clone), selected >= 0 && i >= 0);
         EnableWindow(control(UI::References), selected >= 0 && countRefs(rows[selected].key));
         EnableWindow(control(UI::Apply), selected >= 0 && i >= 0);
         SendMessage(control(UI::CSFEditor), EM_SETREADONLY, !edit || selected < 0, 0);
@@ -326,6 +342,9 @@ namespace
 
     void loadSession()
     {
+        const int prevFilter = filter();
+        const bool keepMapFilter = prevFilter >= 0 && prevFilter < static_cast<int>(files.size())
+            && files[prevFilter].custom == WorkingFile::CustomKind::Map;
         clearRows();
         files.clear();
         files.reserve(StringtableLoader::Files.size() + 2);
@@ -336,9 +355,9 @@ namespace
             if (!working.archive.empty())
                 working.path = destination(working);
         }
-        auto appendCustom = [&](const FMap<FString>& table, const char* name, WorkingFile::CustomKind kind)
+        auto appendCustom = [&](const FMap<FString>& table, const char* name, WorkingFile::CustomKind kind, bool alwaysCreate)
         {
-            if (table.empty())
+            if (!alwaysCreate && table.empty())
                 return;
             auto& working = files.emplace_back();
             working.name = name;
@@ -347,6 +366,11 @@ namespace
             {
                 Csf::Entry entry;
                 entry.label = key.c_str();
+                if (kind == WorkingFile::CustomKind::Map)
+                {
+                    if (auto it = StringtableLoader::MapStringTableRawKeys.find(key); it != StringtableLoader::MapStringTableRawKeys.end())
+                        entry.label = it->second.c_str();
+                }
                 std::wstring text;
                 text.resize(MultiByteToWideChar(CP_ACP, 0, value.c_str(), static_cast<int>(value.size()), nullptr, 0));
                 if (!text.empty())
@@ -355,10 +379,11 @@ namespace
                 working.data.entries.push_back(std::move(entry));
             }
         };
-        appendCustom(StringtableLoader::RulesStringTables, "[Rules] StringTables", WorkingFile::CustomKind::Rules);
-        appendCustom(StringtableLoader::MapStringTables, "[Map] StringTables", WorkingFile::CustomKind::Map);
+        appendCustom(StringtableLoader::RulesStringTables, "[Rules] StringTables", WorkingFile::CustomKind::Rules, false);
+        appendCustom(StringtableLoader::MapStringTables, "[Map] StringTables", WorkingFile::CustomKind::Map, true);
+        mapCustomChanged = false;
         revision = StringtableLoader::Revision;
-        populate();
+        populate(keepMapFilter ? mapCustomIndex() : -1);
     }
 
     void refreshHost()
@@ -366,12 +391,9 @@ namespace
         CFinalSunDlg::LastSucceededOperation = 9;
         StringtableLoader::CSFFiles_Stringtable.clear();
         StringtableLoader::LoadCSFFiles();
+        mapCustomChanged = false;
         revision = StringtableLoader::Revision;
-        if (auto view = (CViewObjectsExt*)CFinalSunDlg::Instance->MyViewFrame.pViewObjects)
-            view->Redraw();
-        for (auto& trigger : CNewTrigger::Instance)
-            if (IsWindowVisible(trigger.GetHandle()))
-                trigger.OnSelchangeActionListbox(false);
+        StringtableLoader::RefreshEditors(true, false);
     }
 
     bool samePath(const std::string& a, const std::string& b);
@@ -416,7 +438,7 @@ namespace
     bool available(const std::string& path, int except)
     {
         for (int i = 0; i < files.size(); ++i)
-            if (i != except && samePath(path, destination(files[i])))
+            if (i != except && files[i].custom == WorkingFile::CustomKind::None && samePath(path, destination(files[i])))
             {
                 prompt(tr("CsfInUse", "That file is already open.") + "\n" + path);
                 return false;
@@ -858,7 +880,10 @@ void CCsfEditor::Initialize(HWND& hWnd)
 void CCsfEditor::Close(HWND& hWnd)
 {
     if (confirmChanges())
+    {
+        flushMapCustomChanges();
         ShowWindow(hWnd, SW_HIDE);
+    }
     Update(hWnd);
 }
 
@@ -927,11 +952,13 @@ void CCsfEditor::BuildDisplayData()
     };
     auto orderRows = [&] {
         std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
-            return a.group < b.group;
+            if (a.group != b.group)
+                return a.group < b.group;
+            return a.key < b.key;
         });
     };
     const auto& sorted = index < 0 ? mergedRows : fileRows;
-    if (!mapOnly && index >= 0)
+    if (index >= 0 && (!mapOnly || files[index].custom == WorkingFile::CustomKind::Map))
     {
         for (const auto& row : sorted) append(row);
         orderRows();
@@ -954,6 +981,23 @@ void CCsfEditor::BuildDisplayData()
         }
         else if (index < 0)
             append({-1, -1, key});
+    }
+    if (mapOnly && index < 0)
+    {
+        const int mapIdx = mapCustomIndex();
+        if (mapIdx >= 0)
+        {
+            const auto& mapEntries = files[mapIdx].data.entries;
+            for (int j = 0; j < static_cast<int>(mapEntries.size()); ++j)
+            {
+                const auto key = Csf::Key(mapEntries[j].label);
+                auto refIt = references.find(key);
+                const bool alreadyAdded = refIt != references.end() &&
+                    (objects || std::any_of(refIt->second.begin(), refIt->second.end(), [](auto& ref) { return !ref.indirect; }));
+                if (!alreadyAdded)
+                    append({mapIdx, j, key, 0, 0});
+            }
+        }
     }
     if (!mapOnly)
         while (it != sorted.end()) append(*it++);
@@ -1027,6 +1071,7 @@ namespace
         {
             entry.SetText(std::move(value));
             StringtableLoader::SetMapStringTable(entry.label, entry.Text());
+            mapCustomChanged = true;
         }
         else
         {
@@ -1056,6 +1101,11 @@ BOOL CALLBACK CCsfEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
         if (id == CSFEditor && code == EN_CHANGE)
         {
             textChanged();
+            return TRUE;
+        }
+        if (id == CSFEditor && code == EN_KILLFOCUS)
+        {
+            flushMapCustomChanges();
             return TRUE;
         }
         if ((id == Search && code == EN_CHANGE) || (id == SelectedCSF && code == CBN_SELCHANGE))
@@ -1138,6 +1188,8 @@ BOOL CALLBACK CCsfEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
             {
                 wf.data.entries.erase(wf.data.entries.begin() + rows[selected].entry);
                 StringtableLoader::EraseMapStringTable(rows[selected].key);
+                mapCustomChanged = false;
+                StringtableLoader::RefreshEditors(true, false);
             }
             else
             {
@@ -1151,7 +1203,9 @@ BOOL CALLBACK CCsfEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
         case Rename:
         case Clone:
         {
-            if (id != Add && (selected < 0 || !writable(i)))
+            if (id == Rename && (selected < 0 || !writable(i)))
+                return TRUE;
+            if (id == Clone && (selected < 0 || i < 0))
                 return TRUE;
             Csf::Entry entry;
             if (id != Add)
@@ -1161,14 +1215,31 @@ BOOL CALLBACK CCsfEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
             int target = writable(i) ? i : -1;
             if (id != Rename)
             {
-                target = Csf::DefaultTarget(files, [](const auto& f) {
-                    if (f.custom != WorkingFile::CustomKind::None)
-                        return false;
-                    const DWORD attributes = GetFileAttributesA(destination(f).c_str());
-                    return attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_READONLY);
-                });
-                if (i >= 0 && files[i].custom == WorkingFile::CustomKind::Map)
+                const int curFilter = filter();
+                const int mapIdx = mapCustomIndex();
+                if (curFilter >= 0 && writable(curFilter))
+                {
+                    target = curFilter;
+                }
+                else if (i >= 0 && files[i].custom == WorkingFile::CustomKind::Map)
+                {
                     target = i;
+                }
+                else if (id == Add && mapIdx >= 0 && !files[mapIdx].data.entries.empty())
+                {
+                    target = mapIdx;
+                }
+                else
+                {
+                    target = Csf::DefaultTarget(files, [](const auto& f) {
+                        if (f.custom != WorkingFile::CustomKind::None)
+                            return false;
+                        const DWORD attributes = GetFileAttributesA(destination(f).c_str());
+                        return attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_READONLY);
+                    });
+                    if (target < 0 && mapIdx >= 0)
+                        target = mapIdx;
+                }
             }
             LabelDialog request{target, entry.label, id == Rename};
             if (DialogBoxParam(static_cast<HINSTANCE>(FA2sp::hInstance), MAKEINTRESOURCE(899),
@@ -1200,6 +1271,8 @@ BOOL CALLBACK CCsfEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
                 {
                     StringtableLoader::EraseMapStringTable(oldLabel);
                     StringtableLoader::SetMapStringTable(request.label, entries[rowIndex].Text());
+                    mapCustomChanged = false;
+                    StringtableLoader::RefreshEditors(true, false);
                 }
             }
             else if (request.file >= 0 || entries.empty() || Csf::Key(entries.front().label) != Csf::Key(request.label))
@@ -1213,6 +1286,8 @@ BOOL CALLBACK CCsfEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
                 {
                     const auto& added = entries.back();
                     StringtableLoader::SetMapStringTable(added.label, added.Text());
+                    mapCustomChanged = false;
+                    StringtableLoader::RefreshEditors(true, false);
                 }
             }
             key = Csf::Key(request.label);
@@ -1317,6 +1392,8 @@ BOOL CALLBACK CCsfEditor::DlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
         SetWindowPos(hWnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         return TRUE;
     case 114515:
+        if (revision != StringtableLoader::Revision)
+            Update(hWnd);
         if (!CurrentSelectedCSF.empty())
         {
             SendMessage(hSelectedCSF, CB_SETCURSEL, 0, 0);
@@ -1346,6 +1423,7 @@ void CCsfEditor::OnViewerSelectedChange(NMHDR* header)
     if (!(change->uChanged & LVIF_STATE) || !(change->uNewState & LVIS_SELECTED)
         || change->iItem < 0 || change->iItem >= rows.size())
         return;
+    flushMapCustomChanges();
     refreshing = true;
     selected = change->iItem;
     auto& row = rows[selected];
@@ -1361,6 +1439,7 @@ void CCsfEditor::OnViewerSelectedChange(NMHDR* header)
 
 void CCsfEditor::OnClickApply()
 {
+    flushMapCustomChanges();
     if (CurrentSelectedCSFApply.IsEmpty())
         return;
 
